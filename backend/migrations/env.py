@@ -26,7 +26,9 @@ def get_database_url() -> str:
         raise RuntimeError(
             "DATABASE_URL environment variable is not set and sqlalchemy.url is empty."
         )
-    if url.startswith("postgresql://"):
+    if url.startswith("postgres://"):
+        url = url.replace("postgres://", "postgresql+asyncpg://", 1)
+    elif url.startswith("postgresql://"):
         url = url.replace("postgresql://", "postgresql+asyncpg://", 1)
     return url
 

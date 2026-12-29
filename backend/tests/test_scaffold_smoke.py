@@ -1,9 +1,14 @@
 """Minimal infrastructure smoke tests for the HackFusion backend scaffold."""
 
 import ast
+import contextlib
 import importlib
+import importlib.util
+import sys
+import types
 from pathlib import Path
 
+import pytest
 from alembic.config import Config
 from mako.template import Template
 
@@ -130,3 +135,39 @@ def test_backend_env_example_keys_and_empty_secrets() -> None:
     }
     for key in secret_keys:
         assert entries[key] == ""
+
+
+def test_migration_env_normalizes_database_url(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify migrations/env.py normalizes postgres:// and postgresql:// to asyncpg."""
+    env_path = BACKEND_ROOT / "migrations" / "env.py"
+    alembic_cfg = Config(str(BACKEND_ROOT / "alembic.ini"))
+
+    fake_context = types.SimpleNamespace(
+        config=alembic_cfg,
+        is_offline_mode=lambda: True,
+        configure=lambda **_kwargs: None,
+        begin_transaction=contextlib.nullcontext,
+        run_migrations=lambda: None,
+    )
+    fake_alembic = types.ModuleType("alembic")
+    fake_alembic.context = fake_context  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "alembic", fake_alembic)
+    monkeypatch.setenv("DATABASE_URL", "postgres://user:pass@localhost:5432/db")
+
+    spec = importlib.util.spec_from_file_location("test_migrations_env", env_path)
+    assert spec is not None and spec.loader is not None
+    env_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(env_mod)
+
+    assert env_mod.get_database_url() == "postgresql+asyncpg://user:pass@localhost:5432/db"
+
+    monkeypatch.setenv("DATABASE_URL", "postgresql://user:pass@localhost:5432/db")
+    assert env_mod.get_database_url() == "postgresql+asyncpg://user:pass@localhost:5432/db"
+
+    monkeypatch.setenv("DATABASE_URL", "postgresql+asyncpg://user:pass@localhost:5432/db")
+    assert env_mod.get_database_url() == "postgresql+asyncpg://user:pass@localhost:5432/db"
+
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    with pytest.raises(RuntimeError):
+        env_mod.get_database_url()
+
