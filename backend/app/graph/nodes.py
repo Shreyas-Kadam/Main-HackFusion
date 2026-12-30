@@ -41,17 +41,26 @@ async def _emit(grievance_id: str, event_type: str, payload: dict) -> None:
 
 
 async def prescreen_node(state: GrievanceGraphState) -> GrievanceGraphState:
-    """Rule-based sensitive keyword pre-screen."""
+    """Rule-based sensitive keyword & prompt-injection pre-screen."""
     span = start_span(trace_id=state.get("trace_id", ""), node_name="prescreen", agent_name="rule_based")
     try:
         result = prescreen(state.get("original_text", ""))
         state["keyword_sensitive"] = result["keyword_sensitive"]
         state["model_sensitive_signal"] = False
         state["sensitive"] = state.get("sensitive", False) or result["keyword_sensitive"]
+        if result.get("injection_flagged"):
+            state["injection_flagged"] = True
+            state["injection_flags"] = list(result.get("injection_matches", []))
+            state["quoted_injection"] = result.get("quoted_injection")
         await _emit(
             state.get("grievance_id", ""),
             "agent:completed",
-            {"agent": "prescreen", "status": "completed", "sensitive": state["sensitive"]},
+            {
+                "agent": "prescreen",
+                "status": "completed",
+                "sensitive": state["sensitive"],
+                "injection_flagged": bool(state.get("injection_flagged", False)),
+            },
         )
     finally:
         end_span(trace_id=state.get("trace_id", ""), span=span, status="completed")
@@ -93,12 +102,21 @@ async def intake_node(state: GrievanceGraphState) -> GrievanceGraphState:
         state["sentiment"] = output.get("sentiment")
         state["ai_summary"] = output.get("summary")
         state["missing_answers"] = output.get("missing_fields", [])
-        # Combine sensitivity signals (one-way ratchet)
+        # Combine sensitivity & injection signals (one-way ratchet)
         state["sensitive"] = bool(
             state.get("sensitive", False)
             or state.get("keyword_sensitive", False)
             or model_signal
         )
+        if output.get("injection_flagged"):
+            state["injection_flagged"] = True
+            existing_flags = list(state.get("injection_flags", []))
+            for flag in output.get("injection_matches", []):
+                if flag not in existing_flags:
+                    existing_flags.append(flag)
+            state["injection_flags"] = existing_flags
+            if not state.get("quoted_injection"):
+                state["quoted_injection"] = output.get("quoted_injection")
         await _emit(
             state.get("grievance_id", ""),
             "agent:completed",
@@ -115,12 +133,18 @@ async def policy_node(state: GrievanceGraphState) -> GrievanceGraphState:
     try:
         result = await effective_policy(
             category_id=state.get("category_id"),
+            taluka=state.get("location", {}).get("taluka") if isinstance(state.get("location"), dict) else None,
             keyword_sensitive=state.get("keyword_sensitive", False),
             model_sensitive_signal=state.get("model_sensitive_signal", False),
             previously_sensitive=state.get("sensitive", False),
+            injection_flagged=bool(state.get("injection_flagged", False)),
         )
         state["policy_route"] = result.get("route", "HUMAN_REVIEW")
         state["department_id"] = result.get("department_id")
+        if result.get("policy_version"):
+            state["policy_version"] = result["policy_version"]
+        if result.get("policy_version_id"):
+            state["policy_version_id"] = result["policy_version_id"]
         # One-way sensitivity ratchet: never downgrade sensitive=True
         state["sensitive"] = bool(state.get("sensitive", False) or result.get("sensitive", False))
         state["identity_hiding"] = bool(
@@ -270,7 +294,7 @@ async def action_node(state: GrievanceGraphState) -> GrievanceGraphState:
     try:
         state["action_results"] = []
         route = state.get("policy_route", "AUTO_ASSIGN")
-        if route == "AUTO_ASSIGN":
+        if route == "AUTO_ASSIGN" and not state.get("sensitive", False) and not state.get("injection_flagged", False):
             state["action_results"].append(
                 {
                     "action": "assign_department",

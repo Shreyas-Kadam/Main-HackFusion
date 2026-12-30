@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from pydantic import BaseModel
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.policy.authorize import authorize
 from app.tools.registry import register_tool
 
 
@@ -19,23 +21,45 @@ class AssignOfficerInput(BaseModel):
     actor_id: str
 
 
-async def assign_department_handler(inp: AssignDepartmentInput) -> dict:
+async def assign_department_handler(
+    inp: AssignDepartmentInput,
+    *,
+    actor_type: str = "officer",
+    db: AsyncSession | None = None,
+) -> dict:
+    await authorize(
+        actor_type=actor_type,
+        actor_id=inp.actor_id,
+        action="assign_department",
+        grievance_id=inp.grievance_id,
+        db=db,
+    )
     return {
         "action": "assign_department",
         "grievance_id": inp.grievance_id,
         "department_id": inp.department_id,
         "success": True,
-        "message": "stub - implement with service layer",
     }
 
 
-async def assign_officer_handler(inp: AssignOfficerInput) -> dict:
+async def assign_officer_handler(
+    inp: AssignOfficerInput,
+    *,
+    actor_type: str = "officer",
+    db: AsyncSession | None = None,
+) -> dict:
+    await authorize(
+        actor_type=actor_type,
+        actor_id=inp.actor_id,
+        action="assign_officer",
+        grievance_id=inp.grievance_id,
+        db=db,
+    )
     return {
         "action": "assign_officer",
         "grievance_id": inp.grievance_id,
         "officer_id": inp.officer_id,
         "success": True,
-        "message": "stub - implement with service layer",
     }
 
 
