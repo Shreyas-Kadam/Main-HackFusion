@@ -73,6 +73,11 @@ async def run_grievance_workflow(input: GrievanceGraphState) -> dict:
         "injection_flags": list(result.get("injection_flags", [])),
         "quoted_injection": result.get("quoted_injection"),
         "policy_version": result.get("policy_version"),
+        "priority_result": result.get("priority_result", {}),
+        "sla_result": result.get("sla_result", {}),
+        "normalized_text_en": result.get("normalized_text_en"),
+        "sentiment": result.get("sentiment"),
+        "ai_summary": result.get("ai_summary"),
         "action_results": result.get("action_results", []),
         "human_review_required": result.get("policy_route") in
         ("SENSITIVE_REVIEW", "HUMAN_REVIEW"),

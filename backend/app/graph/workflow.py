@@ -11,7 +11,7 @@ Node implementations live in app/graph/nodes.py.
 
 from __future__ import annotations
 
-from langgraph.graph import StateGraph
+from langgraph.graph import END, StateGraph
 
 from app.graph.nodes import (
     action_node,
@@ -25,6 +25,14 @@ from app.graph.nodes import (
     sla_priority_node,
 )
 from app.graph.state import GrievanceGraphState
+
+
+def _route_after_policy_gate(state: GrievanceGraphState) -> str:
+    """Route sensitive or review-required cases to human_review; otherwise action."""
+    route = state.get("policy_route", "HUMAN_REVIEW")
+    if route in ("SENSITIVE_REVIEW", "HUMAN_REVIEW"):
+        return "human_review"
+    return "action"
 
 
 def build_workflow():
@@ -48,8 +56,12 @@ def build_workflow():
     builder.add_edge("retrieval", "duplicate")
     builder.add_edge("duplicate", "sla_priority")
     builder.add_edge("sla_priority", "policy_gate")
-    builder.add_edge("policy_gate", "action")
-    builder.add_edge("action", "human_review")
-    builder.set_finish_point("human_review")
+    builder.add_conditional_edges(
+        "policy_gate",
+        _route_after_policy_gate,
+        {"human_review": "human_review", "action": "action"},
+    )
+    builder.add_edge("action", END)
+    builder.add_edge("human_review", END)
 
     return builder.compile()

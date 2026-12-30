@@ -13,6 +13,7 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.policy.authorize import authorize
+from app.tools.registry import get_tool
 
 ALLOWED_ACTIONS = [
     "acknowledge_grievance",
@@ -40,7 +41,7 @@ async def execute_action(
     grievance_sensitive: bool = False,
     injection_flagged: bool = False,
 ) -> dict[str, Any]:
-    """Execute a single allow-listed action after server-side authorization."""
+    """Execute a single allow-listed action through the registered tool after authorization."""
     if action not in ALLOWED_ACTIONS:
         return {
             "action": action,
@@ -51,7 +52,7 @@ async def execute_action(
     try:
         await authorize(
             actor_type=actor_type,
-            actor_id=actor_id or "",
+            actor_id=actor_id or ("ai_system" if actor_type.strip().lower() in {"system", "ai_system"} else ""),
             action=action,
             grievance_id=grievance_id,
             db=db,
@@ -65,9 +66,25 @@ async def execute_action(
             "error": str(exc),
         }
 
-    return {
-        "action": action,
-        "success": True,
-        "result": {"grievance_id": grievance_id, **(parameters or {})},
-        "audit_id": None,
-    }
+    spec = get_tool(action)
+    if spec is None:
+        return {
+            "action": action,
+            "success": False,
+            "error": f"action_not_implemented: {action}",
+        }
+
+    params = dict(parameters or {})
+    params.setdefault("grievance_id", grievance_id)
+    params.setdefault("actor_id", actor_id or "")
+
+    try:
+        validated = spec.input_schema(**params)
+    except Exception as exc:  # noqa: BLE001
+        return {
+            "action": action,
+            "success": False,
+            "error": f"invalid_parameters: {exc}",
+        }
+
+    return await spec.handler(validated, actor_type=actor_type, db=db)

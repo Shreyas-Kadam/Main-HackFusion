@@ -20,6 +20,7 @@ from app.repositories.grievance import (
 from app.repositories.review import get_human_review
 from app.repositories.user import get_citizen_profile, get_profile_by_id
 from app.schemas.grievance import GrievanceCreate, StatusUpdateRequest
+from app.services.assignment import create_assignment
 from app.services.audit import write_audit
 from app.services.review import create_review_request
 
@@ -170,7 +171,11 @@ async def submit_grievance(
             if graph_output.get("identity_hiding"):
                 grievance.identity_hiding = True
 
-            if route in ("SENSITIVE_REVIEW", "HUMAN_REVIEW"):
+            if (
+                graph_output.get("injection_flagged")
+                or route in ("SENSITIVE_REVIEW", "HUMAN_REVIEW")
+                or not graph_output.get("department_id")
+            ):
                 grievance.status = "IN_REVIEW"
                 grievance.workflow_state = "HUMAN_REVIEW_PENDING"
                 existing_review = await get_human_review(session, grievance.id)
@@ -192,9 +197,35 @@ async def submit_grievance(
                 grievance.workflow_state = "AUTO_ASSIGNED"
 
             if graph_output.get("department_id"):
-                grievance.current_department_id = graph_output[
-                    "department_id"
-                ]
+                grievance.current_department_id = UUID(str(graph_output["department_id"]))
+                if route not in ("SENSITIVE_REVIEW", "HUMAN_REVIEW"):
+                    from sqlalchemy import select
+
+                    from app.models.grievance import Assignment
+
+                    existing_assign = (
+                        await session.execute(
+                            select(Assignment).where(
+                                Assignment.grievance_id == grievance.id,
+                                Assignment.is_active.is_(True),
+                            )
+                        )
+                    ).scalar_one_or_none()
+                    if existing_assign is None:
+                        await create_assignment(
+                            session,
+                            grievance_id=grievance.id,
+                            department_id=grievance.current_department_id,
+                            assigned_by_type="AI_SYSTEM",
+                            reason=f"Auto-assigned by workflow ({route})",
+                        )
+
+            if graph_output.get("normalized_text_en"):
+                grievance.normalized_text_en = graph_output["normalized_text_en"]
+            if graph_output.get("sentiment"):
+                grievance.sentiment = graph_output["sentiment"]
+            if graph_output.get("ai_summary"):
+                grievance.ai_summary = graph_output["ai_summary"]
 
             priority_result = graph_output.get("priority_result", {})
             if priority_result.get("priority"):
@@ -203,12 +234,21 @@ async def submit_grievance(
                 grievance.priority_score = priority_result["priority_score"]
 
             sla_result = graph_output.get("sla_result", {})
-            if sla_result.get("sla_due_at"):
-                grievance.sla_due_at = sla_result["sla_due_at"]
+            if sla_result.get("sla_days") is not None:
+                grievance.sla_days = int(sla_result["sla_days"])
+            sla_due_raw = sla_result.get("sla_due_at")
+            if sla_due_raw:
+                from datetime import datetime
+
+                grievance.sla_due_at = (
+                    datetime.fromisoformat(sla_due_raw)
+                    if isinstance(sla_due_raw, str)
+                    else sla_due_raw
+                )
 
             for action in graph_output.get("action_results", []):
                 await write_audit(
-                    db=session,
+                    session,
                     actor_type=action.get("actor_type", "AI_SYSTEM"),
                     action=action.get("action", "unknown"),
                     entity_type="grievance",
