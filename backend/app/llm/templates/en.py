@@ -27,6 +27,16 @@ TEMPLATES: dict[str, dict[str, str]] = {
         "hi": "क्या यह तत्काल ध्यान देने योग्य है?",
         "mr": "हे त्वरीत लक्ष देण्यासारखे आहे का?",
     },
+    "description": {
+        "en": "Please describe the problem in a little more detail.",
+        "hi": "कृपया समस्या का थोड़ा और विवरण दें।",
+        "mr": "कृपया समस्येचे थोडे अधिक तपशील सांगा.",
+    },
+    "incident_date": {
+        "en": "When did this issue start or happen?",
+        "hi": "यह समस्या कब शुरू हुई या कब घटी?",
+        "mr": "ही समस्या केव्हा सुरू झाली किंवा घडली?",
+    },
 }
 
 
@@ -37,7 +47,18 @@ def get_template(field: str, language: str = "en") -> str:
 
 
 def get_missing_fields_templates(
-    missing_fields: list[str], language: str = "en"
+    missing_fields: list[str],
+    language: str = "en",
+    *,
+    asked_fields: set[str] | list[str] | None = None,
 ) -> list[str]:
-    """Return clarification templates for all missing fields."""
-    return [get_template(f, language) for f in missing_fields]
+    """Return concise, non-repetitive clarification templates for missing fields."""
+    already_asked = set(asked_fields or ())
+    questions: list[str] = []
+    seen: set[str] = set()
+    for field in missing_fields:
+        if field in already_asked or field in seen:
+            continue
+        seen.add(field)
+        questions.append(get_template(field, language))
+    return questions

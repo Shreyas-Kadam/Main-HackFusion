@@ -56,3 +56,7 @@ class LLMPermanentError(LLMProviderError):
 
 class LLMMalformedResponseError(LLMProviderError):
     """Raised when a provider returns an unexpected or malformed payload."""
+
+
+class AudioValidationError(LLMError):
+    """Raised when uploaded audio fails format, size, or integrity validation."""

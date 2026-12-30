@@ -8,8 +8,15 @@ Groq or Gemini.
 from __future__ import annotations
 
 import json
+import re
 
+from app.llm.language import identify_language
 from app.llm.providers.base import LLMProvider
+
+_COMPLAINT_BLOCK_RE = re.compile(
+    r"<complaint_text>\r?\n(.*?)\r?\n</complaint_text>",
+    re.DOTALL,
+)
 
 
 class MockProvider(LLMProvider):
@@ -27,7 +34,9 @@ class MockProvider(LLMProvider):
                 user_text = m.get("content", "")
                 break
 
-        lower = user_text.lower()
+        match = _COMPLAINT_BLOCK_RE.search(user_text)
+        analysis_text = match.group(1) if match else user_text
+        lower = analysis_text.lower()
 
         # Deterministic category guess based on keywords (EN/HI/MR)
         if any(k in lower for k in ("streetlight", "electricity", "power", "वीज", "बिजली")):
@@ -44,15 +53,21 @@ class MockProvider(LLMProvider):
             category = "other"
 
         sensitive = any(k in lower for k in ("domestic", "harassment", "threat", "violence"))
+        lang_info = identify_language(analysis_text)
+        detected_lang = (
+            lang_info["detected_language"]
+            if lang_info["detected_language"] != "unknown"
+            else "en"
+        )
 
         result = {
-            "language": "en",
-            "normalized_text_en": user_text,
+            "language": detected_lang,
+            "normalized_text_en": analysis_text,
             "category_id": category,
             "location": {},
             "sensitive": sensitive,
             "sentiment": "neutral",
-            "summary": user_text[:100],
+            "summary": analysis_text[:100],
             "sensitivity_signal": sensitive,
             "policy_answers": {},
             "missing_fields": [],
