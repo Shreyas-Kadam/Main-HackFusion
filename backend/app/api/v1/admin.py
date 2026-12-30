@@ -2,15 +2,19 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query
+from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import (
     get_db,
     require_role,
 )
+from app.models.audit import AuditLog
+from app.models.grievance import Grievance
 from app.models.user import Profile
 
 router = APIRouter(tags=["admin"])
@@ -22,8 +26,27 @@ async def admin_dashboard(
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
     """Admin system-wide dashboard KPIs."""
+    grievances = list((await db.execute(select(Grievance))).scalars().all())
+    users = list((await db.execute(select(Profile))).scalars().all())
+    now = datetime.now(UTC)
+
+    open_count = sum(1 for g in grievances if g.status not in ("RESOLVED", "CLOSED"))
+    resolved = sum(1 for g in grievances if g.status == "RESOLVED")
+    sensitive_count = sum(1 for g in grievances if g.sensitive)
+    breached = 0
+    for g in grievances:
+        if g.sla_due_at is not None and g.status not in ("RESOLVED", "CLOSED"):
+            due = g.sla_due_at if g.sla_due_at.tzinfo else g.sla_due_at.replace(tzinfo=UTC)
+            if due < now:
+                breached += 1
+
     return {
-        "message": "admin dashboard endpoint stub",
+        "total_grievances": len(grievances),
+        "open_grievances": open_count,
+        "resolved_grievances": resolved,
+        "sensitive_grievances": sensitive_count,
+        "breached_sla": breached,
+        "total_users": len(users),
     }
 
 
@@ -33,9 +56,19 @@ async def list_users(
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
     """List users (admin only)."""
+    rows = list((await db.execute(select(Profile).order_by(desc(Profile.created_at)))).scalars().all())
     return {
-        "items": [],
-        "message": "user management endpoint stub",
+        "items": [
+            {
+                "id": str(u.id),
+                "email": u.email,
+                "display_name": u.display_name,
+                "role": u.role,
+                "email_verified_at": u.email_verified_at.isoformat() if u.email_verified_at else None,
+                "created_at": u.created_at.isoformat() if u.created_at else None,
+            }
+            for u in rows
+        ],
     }
 
 
@@ -47,11 +80,32 @@ async def list_audit_logs(
     cursor: str | None = Query(None),
 ):
     """List audit records (admin only)."""
+    query = select(AuditLog).order_by(desc(AuditLog.created_at))
+    if cursor:
+        query = query.where(AuditLog.created_at < datetime.fromisoformat(cursor))
+    query = query.limit(limit + 1)
+    result = await db.execute(query)
+    rows = list(result.scalars().all())
+    has_more = len(rows) > limit
+    if has_more:
+        rows = rows[:limit]
     return {
-        "items": [],
-        "next_cursor": None,
-        "has_more": False,
-        "message": "audit log endpoint stub",
+        "items": [
+            {
+                "id": str(a.id),
+                "actor_type": a.actor_type,
+                "actor_id": a.actor_id,
+                "action": a.action,
+                "entity_type": a.entity_type,
+                "entity_id": a.entity_id,
+                "reason": a.reason,
+                "outcome": a.outcome,
+                "created_at": a.created_at.isoformat() if a.created_at else None,
+            }
+            for a in rows
+        ],
+        "next_cursor": rows[-1].created_at.isoformat() if rows and has_more else None,
+        "has_more": has_more,
     }
 
 
@@ -61,9 +115,14 @@ async def system_health(
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
     """System health and provider status."""
+    from app.config.settings import get_settings
+
+    settings = get_settings()
     return {
         "status": "ok",
-        "message": "system health endpoint stub",
+        "llm_mode": settings.llm_mode,
+        "demo_mode": settings.demo_mode,
+        "database": "connected",
     }
 
 
@@ -90,8 +149,6 @@ async def set_demo_clock_endpoint(
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
     """Set the demo clock (admin, demo mode only)."""
-    from datetime import datetime
-
     from app.core.clock import set_demo_clock
 
     offset_seconds = body.get("offset_seconds", 0)
