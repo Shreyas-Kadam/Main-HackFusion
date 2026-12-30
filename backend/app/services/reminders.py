@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import datetime
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.clock import async_now
 from app.models.recurrence import Reminder
 
 
@@ -25,7 +26,7 @@ async def create_reminder(
         intake_session_id=intake_session_id,
         reminder_type=reminder_type,
         channel=channel,
-        sent_at=sent_at or datetime.now(UTC),
+        sent_at=sent_at or await async_now(),
         idempotency_key=idempotency_key,
     )
     session.add(reminder)
