@@ -114,6 +114,14 @@ async def confirm_intake_session(
 
     extracted = intake.draft_payload.get("extracted", {})
     extracted_location = extracted.get("location", {}) if isinstance(extracted, dict) else {}
+    draft_sensitive = bool(
+        isinstance(extracted, dict)
+        and (
+            extracted.get("sensitive")
+            or extracted.get("keyword_sensitive")
+            or extracted.get("sensitivity_signal")
+        )
+    )
 
     text = original_text or intake.raw_text or intake.transcript_text or ""
 
@@ -131,6 +139,7 @@ async def confirm_intake_session(
             session,
             citizen_id=citizen_id,
             payload=payload,
+            initial_sensitive=draft_sensitive,
         )
         await mark_intake_confirmed(session, intake_id, grievance.id)
         await session.commit()

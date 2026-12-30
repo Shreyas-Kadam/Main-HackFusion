@@ -59,26 +59,45 @@ async def prescreen_node(state: GrievanceGraphState) -> GrievanceGraphState:
 
 
 async def intake_node(state: GrievanceGraphState) -> GrievanceGraphState:
-    """LLM-based intake extraction (Deepesh)."""
+    """LLM-based intake extraction (Deepesh).
+
+    Skips external LLM invocation when prescreen or prior state has flagged
+    the grievance as sensitive.
+    """
     span = start_span(trace_id=state.get("trace_id", ""), node_name="intake", agent_name="llm_based")
     try:
+        if state.get("sensitive", False) or state.get("keyword_sensitive", False):
+            state["sensitive"] = True
+            state["warnings"] = state.get("warnings", []) + [
+                "intake LLM skipped — sensitive case"
+            ]
+            await _emit(
+                state.get("grievance_id", ""),
+                "agent:completed",
+                {"agent": "intake", "status": "skipped", "sensitive": True},
+            )
+            return state
+
         output = await intake_extraction(
             text=state.get("original_text", ""),
             language=state.get("original_language", "en"),
         )
         state["llm_calls_used"] = state.get("llm_calls_used", 0) + 1
         state["normalized_text_en"] = output.get("normalized_text_en", state.get("original_text", ""))
-        state["category_id"] = output.get("category_id")
+        if output.get("category_id"):
+            state["category_id"] = output.get("category_id")
         state["location"] = output.get("location", {})
-        state["sensitivity_signal"] = output.get("sensitivity_signal", False)
+        model_signal = bool(output.get("sensitivity_signal", False))
+        state["model_sensitive_signal"] = model_signal
+        state["sensitivity_signal"] = model_signal
         state["sentiment"] = output.get("sentiment")
         state["ai_summary"] = output.get("summary")
         state["missing_answers"] = output.get("missing_fields", [])
-        # Combine sensitivity signals
-        state["sensitive"] = (
+        # Combine sensitivity signals (one-way ratchet)
+        state["sensitive"] = bool(
             state.get("sensitive", False)
             or state.get("keyword_sensitive", False)
-            or output.get("sensitivity_signal", False)
+            or model_signal
         )
         await _emit(
             state.get("grievance_id", ""),
@@ -102,8 +121,11 @@ async def policy_node(state: GrievanceGraphState) -> GrievanceGraphState:
         )
         state["policy_route"] = result.get("route", "HUMAN_REVIEW")
         state["department_id"] = result.get("department_id")
-        state["sensitive"] = result.get("sensitive", False)
-        state["identity_hiding"] = result.get("identity_hiding", False)
+        # One-way sensitivity ratchet: never downgrade sensitive=True
+        state["sensitive"] = bool(state.get("sensitive", False) or result.get("sensitive", False))
+        state["identity_hiding"] = bool(
+            state.get("identity_hiding", False) or result.get("identity_hiding", False)
+        )
         if result.get("sla_days"):
             state.setdefault("sla_result", {})["sla_days"] = result["sla_days"]
         await _emit(
@@ -127,9 +149,25 @@ async def policy_node(state: GrievanceGraphState) -> GrievanceGraphState:
 
 
 async def retrieval_node(state: GrievanceGraphState) -> GrievanceGraphState:
-    """Embedding-based case retrieval (Deepesh) with real pgvector search."""
+    """Embedding-based case retrieval (Deepesh) with real pgvector search.
+
+    Skips external embedding generation for sensitive grievances so protected
+    citizen text never leaves the backend.
+    """
     span = start_span(trace_id=state.get("trace_id", ""), node_name="retrieval", agent_name="llm_based")
     try:
+        if state.get("sensitive", False):
+            state["retrieved_cases"] = []
+            state["warnings"] = state.get("warnings", []) + [
+                "retrieval skipped — sensitive case"
+            ]
+            await _emit(
+                state.get("grievance_id", ""),
+                "agent:completed",
+                {"agent": "rag", "status": "skipped", "cases_found": 0},
+            )
+            return state
+
         result = await retrieve_historical_cases(
             text=state.get("original_text", ""),
             category_id=state.get("category_id"),

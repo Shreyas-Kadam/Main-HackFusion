@@ -30,18 +30,25 @@ async def effective_policy(
     Returns {route, department_id, sla_days, sensitive, identity_hiding,
              allow_auto_resolve, review_required, reason}
     """
+    base_sensitive = bool(
+        keyword_sensitive or model_sensitive_signal or previously_sensitive
+    )
+
+    async def _fallback_result(reason: str) -> dict:
+        return {
+            "route": "SENSITIVE_REVIEW" if base_sensitive else "HUMAN_REVIEW",
+            "department_id": None,
+            "sla_days": None,
+            "sensitive": base_sensitive,
+            "identity_hiding": False,
+            "allow_auto_resolve": False,
+            "review_required": True,
+            "reason": reason,
+        }
+
     async for session in get_db_session():
         if category_id is None:
-            return {
-                "route": "HUMAN_REVIEW",
-                "department_id": None,
-                "sla_days": None,
-                "sensitive": False,
-                "identity_hiding": False,
-                "allow_auto_resolve": False,
-                "review_required": True,
-                "reason": "no category provided",
-            }
+            return await _fallback_result("no category provided")
 
         result = await session.execute(
             __import__("sqlalchemy").select(GrievanceCategory).where(
@@ -50,23 +57,9 @@ async def effective_policy(
         )
         category = result.scalar_one_or_none()
         if category is None:
-            return {
-                "route": "HUMAN_REVIEW",
-                "department_id": None,
-                "sla_days": None,
-                "sensitive": False,
-                "identity_hiding": False,
-                "allow_auto_resolve": False,
-                "review_required": True,
-                "reason": f"unknown category {category_id}",
-            }
+            return await _fallback_result(f"unknown category {category_id}")
 
-        sensitive = (
-            category.sensitive
-            or keyword_sensitive
-            or model_sensitive_signal
-            or previously_sensitive
-        )
+        sensitive = bool(category.sensitive or base_sensitive)
 
         review_required = (
             sensitive
@@ -74,7 +67,11 @@ async def effective_policy(
             or not category.allow_auto_resolve
         )
 
-        route = "SENSITIVE_REVIEW" if sensitive else ("HUMAN_REVIEW" if review_required else "AUTO_ASSIGN")
+        route = (
+            "SENSITIVE_REVIEW"
+            if sensitive
+            else ("HUMAN_REVIEW" if review_required else "AUTO_ASSIGN")
+        )
 
         return {
             "route": route,
@@ -86,16 +83,7 @@ async def effective_policy(
             "review_required": review_required,
             "reason": f"category={category_id}, sensitive={sensitive}",
         }
-    return {
-        "route": "HUMAN_REVIEW",
-        "department_id": None,
-        "sla_days": None,
-        "sensitive": False,
-        "identity_hiding": False,
-        "allow_auto_resolve": False,
-        "review_required": True,
-        "reason": "database unavailable",
-    }
+    return await _fallback_result("database unavailable")
 
 
 def check_answers(

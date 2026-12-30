@@ -15,15 +15,38 @@ from app.graph.state import GrievanceGraphState
 async def run_intake_turn(input: dict) -> dict:
     """Process one conversational intake turn.
 
-    Returns the intake output shape: language, English text, category
-    candidate, location, severity hints, sentiment, summary, sensitivity
-    signal, policy answers, missing fields.
+    Runs the deterministic sensitive-keyword pre-screen before any text is
+    sent to an external LLM. Sensitive complaints bypass the LLM and fall
+    back to the manual form with ``sensitive=True``.
     """
     from app.agents.llm_based.intake import intake_extraction
+    from app.agents.rule_based.prescreen import prescreen
+
+    text = input.get("text", "")
+    language = input.get("language", "en")
+
+    screen = prescreen(text)
+    if screen["keyword_sensitive"]:
+        return {
+            "language": language,
+            "normalized_text_en": text,
+            "category_id": None,
+            "location": {},
+            "sensitive": True,
+            "keyword_sensitive": True,
+            "sensitivity_signal": True,
+            "sentiment": None,
+            "summary": None,
+            "policy_answers": {},
+            "missing_fields": ["category_id", "location"],
+            "manual_form_required": True,
+            "llm_skipped": True,
+            "matched_keywords": screen["matched_keywords"],
+        }
 
     return await intake_extraction(
-        text=input.get("text", ""),
-        language=input.get("language", "en"),
+        text=text,
+        language=language,
     )
 
 
@@ -41,6 +64,8 @@ async def run_grievance_workflow(input: GrievanceGraphState) -> dict:
         "grievance_id": result.get("grievance_id"),
         "policy_route": result.get("policy_route"),
         "department_id": result.get("department_id"),
+        "sensitive": bool(result.get("sensitive", False)),
+        "identity_hiding": bool(result.get("identity_hiding", False)),
         "action_results": result.get("action_results", []),
         "human_review_required": result.get("policy_route") in
         ("SENSITIVE_REVIEW", "HUMAN_REVIEW"),
