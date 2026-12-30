@@ -38,6 +38,9 @@ class Reminder(Base):
     )
     reminder_type: Mapped[str] = mapped_column(sa.Text(), nullable=False)
     channel: Mapped[str] = mapped_column(sa.Text(), server_default="in_app", nullable=False)
+    idempotency_key: Mapped[str | None] = mapped_column(
+        sa.Text(), unique=True, nullable=True
+    )
     sent_at: Mapped[datetime] = mapped_column(
         sa.DateTime(timezone=True),
         nullable=False,

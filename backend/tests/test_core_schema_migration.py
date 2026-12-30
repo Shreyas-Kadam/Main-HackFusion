@@ -247,7 +247,7 @@ def test_alembic_env_and_migration_discovery_and_offline_sql(
 
     script = ScriptDirectory.from_config(cfg)
     heads = script.get_heads()
-    assert "0002_extension_schema" in heads
+    assert "0003_phase6_scheduler_jobs" in heads
 
     command.upgrade(cfg, "head", sql=True)
     upgrade_sql = capsys.readouterr().out

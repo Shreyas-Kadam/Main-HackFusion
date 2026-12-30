@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -16,12 +17,16 @@ async def create_reminder(
     channel: str = "in_app",
     grievance_id: UUID | None = None,
     intake_session_id: UUID | None = None,
+    sent_at: datetime | None = None,
+    idempotency_key: str | None = None,
 ) -> Reminder:
     reminder = Reminder(
         grievance_id=grievance_id,
         intake_session_id=intake_session_id,
         reminder_type=reminder_type,
         channel=channel,
+        sent_at=sent_at or datetime.now(UTC),
+        idempotency_key=idempotency_key,
     )
     session.add(reminder)
     await session.flush()
