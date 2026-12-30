@@ -1,5 +1,7 @@
 """Core ORM model exports registered on Base.metadata for Migration 0001."""
 
+from __future__ import annotations
+
 from app.database.session import Base
 from app.models.audit import (
     AiExecutionRecord,
@@ -11,19 +13,29 @@ from app.models.audit import (
 )
 from app.models.grievance import (
     Assignment,
+    EscalationTrigger,
     Grievance,
     GrievanceCategory,
+    GrievanceDeadline,
     GrievanceEmbedding,
     GrievanceStatusHistory,
     HistoricalEmbedding,
     HistoricalGrievance,
+    LocalRule,
+    PolicyEvaluation,
+    PolicyField,
+    PolicyVersion,
+    RepairEvidence,
     SlaEscalation,
+    TaskDependency,
+    TaskTransfer,
     WorkflowJob,
     WorkOrder,
 )
 from app.models.incident import Incident
 from app.models.intake import IntakeSession
 from app.models.notification import Notification
+from app.models.recurrence import RecurrenceFinding, Reminder
 from app.models.review import HumanReview
 from app.models.user import (
     CitizenProfile,
@@ -41,8 +53,10 @@ __all__ = [
     "Base",
     "CitizenProfile",
     "Department",
+    "EscalationTrigger",
     "Grievance",
     "GrievanceCategory",
+    "GrievanceDeadline",
     "GrievanceEmbedding",
     "GrievanceStatusHistory",
     "HistoricalEmbedding",
@@ -53,11 +67,20 @@ __all__ = [
     "IntakeSession",
     "LlmCache",
     "LlmUsage",
+    "LocalRule",
     "Notification",
     "OfficerProfile",
     "PhoneVerification",
+    "PolicyEvaluation",
+    "PolicyField",
+    "PolicyVersion",
     "Profile",
+    "RecurrenceFinding",
+    "Reminder",
+    "RepairEvidence",
     "SlaEscalation",
+    "TaskDependency",
+    "TaskTransfer",
     "WorkOrder",
     "WorkflowJob",
 ]

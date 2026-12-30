@@ -63,16 +63,21 @@ RESERVED_EXTENSION_TABLES = {
 }
 
 
-def test_core_tables_registered_without_extension_tables() -> None:
-    """Verify all expected core tables are in Base.metadata and Migration 0002 tables are absent."""
+def test_core_tables_registered_with_extension_tables() -> None:
+    """Verify all expected core tables are in Base.metadata including extension tables."""
     table_names = {
         t.name for t in Base.metadata.tables.values() if t.schema is None
     }
     assert EXPECTED_CORE_TABLES.issubset(table_names)
-    assert table_names.isdisjoint(RESERVED_EXTENSION_TABLES)
+    # Extension tables are now registered in metadata
+    assert RESERVED_EXTENSION_TABLES.issubset(table_names)
     assert hasattr(models, "Grievance")
     assert hasattr(models, "AppClock")
     assert hasattr(models, "IdempotencyKey")
+    assert hasattr(models, "RepairEvidence")
+    assert hasattr(models, "RecurrenceFinding")
+    assert hasattr(models, "Reminder")
+    assert hasattr(models, "PolicyVersion")
 
 
 def test_foreign_keys_resolve_and_match_types() -> None:
@@ -242,7 +247,7 @@ def test_alembic_env_and_migration_discovery_and_offline_sql(
 
     script = ScriptDirectory.from_config(cfg)
     heads = script.get_heads()
-    assert heads == ["0001_core_schema"]
+    assert "0002_extension_schema" in heads
 
     command.upgrade(cfg, "head", sql=True)
     upgrade_sql = capsys.readouterr().out

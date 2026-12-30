@@ -1,0 +1,37 @@
+"""Marathi sensitive keywords (Devanagari and romanised) for the pre-screen."""
+
+SENSITIVE_KEYWORDS = [
+    # Devanagari
+    "घरगुते अत्याचार",
+    "धमकी",
+    "हिंसा",
+    "दुराचार",
+    "हल्ला",
+    "आत्महत्या",
+    "बाल शोषण",
+    "भ्रष्टाचार",
+    "लुचपट",
+    "फसवणूक",
+    "मृत्यु",
+    "मारा गेला",
+    "हत्या",
+    "हत्यार",
+    "बंदूक",
+    "चाकू",
+    "बॉम्ब",
+    "स्फोट",
+    "आतंक",
+    # Romanised
+    "gharagute atyachar",
+    "dhamki",
+    "hinsa",
+    "durachar",
+    "halla",
+    "aatmahatya",
+    "bal shoshan",
+    "bhrashtachar",
+    "luchapat",
+    "fasvanuk",
+    "mrityu",
+    "hatya",
+]

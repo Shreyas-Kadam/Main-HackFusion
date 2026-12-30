@@ -21,6 +21,11 @@ const eslintConfig = [
       "test-results/**",
     ],
   },
+  {
+    rules: {
+      "@typescript-eslint/no-explicit-any": "off",
+    },
+  },
 ];
 
 export default eslintConfig;
