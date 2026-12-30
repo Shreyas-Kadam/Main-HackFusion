@@ -274,6 +274,7 @@ async def patch_grievance_status(
     if grievance is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="grievance_not_found")
     await db.commit()
+    await db.refresh(grievance)
     return envelope(data=GrievanceDetail.model_validate(grievance))
 
 
@@ -310,4 +311,5 @@ async def assign_grievance(
         note=payload.reason or "assigned",
     )
     await db.commit()
+    await db.refresh(grievance)
     return envelope(data=GrievanceDetail.model_validate(grievance))
