@@ -17,9 +17,11 @@ from app.repositories.grievance import (
     list_grievances_for_citizen,
     update_grievance_status,
 )
+from app.repositories.review import get_human_review
 from app.repositories.user import get_citizen_profile, get_profile_by_id
 from app.schemas.grievance import GrievanceCreate, StatusUpdateRequest
 from app.services.audit import write_audit
+from app.services.review import create_review_request
 
 # Map extractor category slugs to seeded category master IDs (C001-C010).
 CATEGORY_SLUG_TO_ID = {
@@ -66,6 +68,7 @@ async def submit_grievance(
     citizen_id: UUID,
     payload: GrievanceCreate,
     run_graph: bool = True,
+    initial_sensitive: bool = False,
 ) -> Grievance:
     """Create a grievance with idempotency protection and run the graph."""
 
@@ -119,6 +122,7 @@ async def submit_grievance(
             taluka=payload.taluka,
             locality=payload.locality,
             idempotency_key=payload.idempotency_key,
+            sensitive=bool(initial_sensitive),
         )
         await session.commit()
         await session.refresh(grievance)
@@ -135,11 +139,11 @@ async def submit_grievance(
                     "taluka": payload.taluka,
                     "locality": payload.locality,
                 },
-                "sensitive": False,
+                "sensitive": bool(grievance.sensitive),
                 "keyword_sensitive": False,
                 "model_sensitive_signal": False,
                 "llm_calls_used": 0,
-                "identity_hiding": False,
+                "identity_hiding": bool(grievance.identity_hiding),
                 "policy_route": "",
                 "embedding_ref": None,
                 "retrieved_cases": [],
@@ -160,9 +164,29 @@ async def submit_grievance(
             graph_output = await run_grievance_workflow(graph_input)
 
             route = graph_output.get("policy_route", "AUTO_ASSIGN")
+            if graph_output.get("sensitive"):
+                # One-way sensitivity ratchet: never downgrade sensitive=True
+                grievance.sensitive = True
+            if graph_output.get("identity_hiding"):
+                grievance.identity_hiding = True
+
             if route in ("SENSITIVE_REVIEW", "HUMAN_REVIEW"):
                 grievance.status = "IN_REVIEW"
                 grievance.workflow_state = "HUMAN_REVIEW_PENDING"
+                existing_review = await get_human_review(session, grievance.id)
+                if existing_review is None:
+                    review_type = (
+                        "SENSITIVE_REVIEW"
+                        if route == "SENSITIVE_REVIEW" or grievance.sensitive
+                        else "HUMAN_REVIEW"
+                    )
+                    await create_review_request(
+                        session,
+                        grievance_id=grievance.id,
+                        review_type=review_type,
+                        reason=f"Workflow routed to {route}",
+                        requested_by_type="AI_SYSTEM",
+                    )
             else:
                 grievance.status = "ASSIGNED"
                 grievance.workflow_state = "AUTO_ASSIGNED"

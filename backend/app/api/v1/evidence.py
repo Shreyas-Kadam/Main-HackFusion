@@ -5,15 +5,17 @@ from __future__ import annotations
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_current_profile, get_db
+from app.api.deps import get_current_profile, get_db, require_role
+from app.api.v1.grievances import _ensure_grievance_access
 from app.core.idempotency import idempotent
 from app.evidence.fingerprint import compute_fingerprint
 from app.evidence.verdict import verify_evidence
 from app.models.user import Profile
 from app.repositories.evidence import create_repair_evidence, get_repair_evidence
+from app.repositories.grievance import get_grievance_by_id
 from app.schemas.common import envelope
 
 router = APIRouter(tags=["evidence"])
@@ -23,10 +25,25 @@ router = APIRouter(tags=["evidence"])
 async def submit_evidence(
     grievance_id: str,
     body: dict,
-    profile: Annotated[Profile, Depends(get_current_profile)],
+    profile: Annotated[Profile, Depends(require_role(["officer", "admin"]))],
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
     """Submit repair photos for evidence check (Extension 4)."""
+    try:
+        grievance_uuid = UUID(grievance_id)
+    except (ValueError, TypeError):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="invalid_grievance_id",
+        )
+    grievance = await get_grievance_by_id(db, grievance_uuid)
+    if grievance is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="grievance_not_found",
+        )
+    await _ensure_grievance_access(db, grievance, profile, require_write=True)
+
     photo_before_url = body.get("photo_before_url")
     photo_after_url = body.get("photo_after_url")
     location_before = body.get("location_before", {})
@@ -73,7 +90,22 @@ async def get_evidence_verdict(
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
     """Get the evidence verdict for a grievance."""
-    evidence = await get_repair_evidence(db, grievance_id=UUID(grievance_id))
+    try:
+        grievance_uuid = UUID(grievance_id)
+    except (ValueError, TypeError):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="invalid_grievance_id",
+        )
+    grievance = await get_grievance_by_id(db, grievance_uuid)
+    if grievance is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="grievance_not_found",
+        )
+    await _ensure_grievance_access(db, grievance, profile, require_write=False)
+
+    evidence = await get_repair_evidence(db, grievance_id=grievance_uuid)
     if evidence is None:
         return envelope(
             data={
