@@ -7,11 +7,15 @@ Groq or Gemini.
 
 from __future__ import annotations
 
+import json
+
 from app.llm.providers.base import LLMProvider
 
 
 class MockProvider(LLMProvider):
     """Deterministic mock provider for development and CI."""
+
+    provider_name: str = "mock"
 
     def __init__(self, model: str = "mock"):
         self.model = model
@@ -25,14 +29,16 @@ class MockProvider(LLMProvider):
 
         lower = user_text.lower()
 
-        # Deterministic category guess based on keywords
-        if any(k in lower for k in ("pothole", "road", "street", "road repair")):
-            category = "road_repair"
-        elif any(k in lower for k in ("water", "pipe", "leak", "drainage")):
-            category = "water_supply"
-        elif any(k in lower for k in ("light", "streetlight", "electricity", "power")):
+        # Deterministic category guess based on keywords (EN/HI/MR)
+        if any(k in lower for k in ("streetlight", "electricity", "power", "वीज", "बिजली")):
             category = "electricity"
-        elif any(k in lower for k in ("garbage", "trash", "waste", "dump")):
+        elif any(k in lower for k in ("pothole", "road", "street", "road repair", "रस्ता", "सड़क", "खड्डा")):
+            category = "road_repair"
+        elif any(k in lower for k in ("water", "pipe", "leak", "drainage", "पाणी", "पानी", "गळती")):
+            category = "water_supply"
+        elif "light" in lower:
+            category = "electricity"
+        elif any(k in lower for k in ("garbage", "trash", "waste", "dump", "कचरा")):
             category = "garbage_collection"
         else:
             category = "other"
@@ -53,8 +59,10 @@ class MockProvider(LLMProvider):
             "confidence": 0.9,
         }
 
-        if response_format is not None:
-            # Return JSON that matches the requested schema shape
-            return {"content": str(result), "model": self.model}
-
-        return {"content": str(result), "model": self.model}
+        payload = json.dumps(result)
+        return {
+            "content": payload,
+            "model": self.model,
+            "provider": self.provider_name,
+            "usage": None,
+        }

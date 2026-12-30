@@ -41,4 +41,17 @@ def end_span(
     status: str = "completed",
     latency_ms: int | None = None,
 ) -> None:
-    """End a span and record its outcome."""
+    """End a span and record its outcome safely."""
+    obs = span.get("_observation") if isinstance(span, dict) else None
+    if obs is None:
+        return
+    try:
+        meta: dict = {"status": status}
+        if latency_ms is not None:
+            meta["latency_ms"] = latency_ms
+        if hasattr(obs, "update"):
+            obs.update(metadata=meta)
+        if hasattr(obs, "end"):
+            obs.end()
+    except Exception:  # noqa: BLE001
+        return
