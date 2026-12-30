@@ -8,6 +8,9 @@ from sqlalchemy import pool
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import async_engine_from_config
 
+import app.models  # noqa: F401
+from app.database.session import Base, normalize_async_database_url
+
 load_dotenv()
 
 config = context.config
@@ -15,8 +18,22 @@ config = context.config
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
-# Set target_metadata = Base.metadata once SQLAlchemy models are implemented.
-target_metadata = None
+target_metadata = Base.metadata
+
+
+def include_object(
+    object_: object,
+    name: str | None,
+    type_: str,
+    reflected: bool,
+    compare_to: object,
+) -> bool:
+    """Exclude Supabase-managed auth schema objects from Alembic autogenerate."""
+    schema = getattr(object_, "schema", None)
+    if schema == "auth":
+        return False
+    info = getattr(object_, "info", None)
+    return not (isinstance(info, dict) and info.get("skip_autogenerate"))
 
 
 def get_database_url() -> str:
@@ -26,11 +43,7 @@ def get_database_url() -> str:
         raise RuntimeError(
             "DATABASE_URL environment variable is not set and sqlalchemy.url is empty."
         )
-    if url.startswith("postgres://"):
-        url = url.replace("postgres://", "postgresql+asyncpg://", 1)
-    elif url.startswith("postgresql://"):
-        url = url.replace("postgresql://", "postgresql+asyncpg://", 1)
-    return url
+    return normalize_async_database_url(url)
 
 
 def run_migrations_offline() -> None:
@@ -41,6 +54,8 @@ def run_migrations_offline() -> None:
         target_metadata=target_metadata,
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
+        include_object=include_object,
+        compare_type=True,
     )
 
     with context.begin_transaction():
@@ -48,7 +63,12 @@ def run_migrations_offline() -> None:
 
 
 def do_run_migrations(connection: Connection) -> None:
-    context.configure(connection=connection, target_metadata=target_metadata)
+    context.configure(
+        connection=connection,
+        target_metadata=target_metadata,
+        include_object=include_object,
+        compare_type=True,
+    )
 
     with context.begin_transaction():
         context.run_migrations()
