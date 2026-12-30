@@ -32,7 +32,7 @@ async def write_audit(
         actor_id=str(actor_id) if actor_id else None,
         action=action,
         entity_type=entity_type,
-        entity_id=entity_id,
+        entity_id=str(entity_id),
         before_state=before_state or {},
         after_state=after_state or {},
         reason=reason,

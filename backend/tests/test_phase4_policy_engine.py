@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
 import pytest
-from fastapi.testclient import TestClient
+from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select, text
 
 from app.agents.rule_based.policy import check_answers, effective_policy
@@ -29,7 +29,6 @@ from app.policy.activation import (
 
 _socket_app = create_app()
 app = _socket_app.other_asgi_app
-client = TestClient(app)
 
 
 @pytest.fixture(autouse=True)
@@ -353,22 +352,23 @@ async def test_concurrent_activation_and_api_authorization(isolated_test_environ
             await session.flush()
         await session.commit()
 
-    # Unauthorized activation via API (citizen token) -> 403
-    res_unauth = client.post(
-        "/api/v1/policy/activate",
-        headers={"Authorization": "Bearer mock-dev-token"},
-        json={"files": _valid_bundle()},
-    )
-    assert res_unauth.status_code == 403
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as ac:
+        # Unauthorized activation via API (citizen token) -> 403
+        res_unauth = await ac.post(
+            "/api/v1/policy/activate",
+            headers={"Authorization": "Bearer mock-dev-token"},
+            json={"files": _valid_bundle()},
+        )
+        assert res_unauth.status_code == 403
 
-    # Authorized admin activation via API
-    res_ok = client.post(
-        "/api/v1/policy/activate",
-        headers={"Authorization": "Bearer mock-admin-token"},
-        json={"files": _valid_bundle()},
-    )
-    assert res_ok.status_code == 200
-    assert res_ok.json()["data"]["activated"] is True
+        # Authorized admin activation via API
+        res_ok = await ac.post(
+            "/api/v1/policy/activate",
+            headers={"Authorization": "Bearer mock-admin-token"},
+            json={"files": _valid_bundle()},
+        )
+        assert res_ok.status_code == 200
+        assert res_ok.json()["data"]["activated"] is True
 
     # Concurrent activation safety using separate sessions
     async def _run_concurrent(sla: int) -> dict:

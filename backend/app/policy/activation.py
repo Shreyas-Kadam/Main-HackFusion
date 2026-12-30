@@ -6,6 +6,7 @@ import asyncio
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
+from weakref import WeakKeyDictionary
 
 from sqlalchemy import desc, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -25,8 +26,18 @@ from app.policy.parser import parse_policy_bundle
 from app.policy.rules import apply_local_rule
 from app.policy.validator import validate_safety
 
-_ACTIVATION_LOCK = asyncio.Lock()
+_ACTIVATION_LOCKS: WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = WeakKeyDictionary()
 _CLOSED_STATUSES = frozenset({"RESOLVED", "CLOSED", "REJECTED"})
+
+
+def _get_activation_lock() -> asyncio.Lock:
+    """Return an asyncio.Lock bound to the current running event loop."""
+    loop = asyncio.get_running_loop()
+    lock = _ACTIVATION_LOCKS.get(loop)
+    if lock is None:
+        lock = asyncio.Lock()
+        _ACTIVATION_LOCKS[loop] = lock
+    return lock
 
 
 async def parse_policy_files(files: dict[str, str]) -> dict[str, Any]:
@@ -79,7 +90,7 @@ async def activate_policy_update(
     db: AsyncSession | None = None,
 ) -> dict[str, Any]:
     """Validate and atomically activate a policy update in a single transaction."""
-    async with _ACTIVATION_LOCK:
+    async with _get_activation_lock():
         valid, errors = await validate_policy_update(parsed, db=db)
         if not valid:
             return {
@@ -307,10 +318,10 @@ async def activate_policy_update(
             db.add(
                 AuditLog(
                     actor_type="admin",
-                    actor_id=actor_uuid,
+                    actor_id=str(actor_uuid) if actor_uuid else (str(actor_id) if actor_id else None),
                     action="policy:activate",
                     entity_type="policy_version",
-                    entity_id=new_version.id,
+                    entity_id=str(new_version.id),
                     after_state={
                         "version_label": next_label,
                         "content_hash": new_version.content_hash,

@@ -12,6 +12,7 @@ from sqlalchemy import select, text
 from app.agents.rule_based.action import execute_action
 from app.graph.nodes import action_node, policy_gate_node, retrieval_node
 from app.graph.runner import run_grievance_workflow
+from app.models.audit import AuditLog
 from app.models.grievance import Assignment, Grievance, GrievanceCategory, PolicyVersion
 from app.models.user import CitizenProfile, Department, OfficerProfile, Profile
 from app.policy.activation import activate_policy_update, parse_policy_files
@@ -405,6 +406,19 @@ async def test_policy_activation_coexists_with_workflow_priority_sla(
             )
         ).scalar_one_or_none()
         assert active_pv is not None
+
+        audit_row = (
+            await session.execute(
+                select(AuditLog).where(
+                    AuditLog.action == "policy:activate",
+                    AuditLog.entity_id == str(act_res["version_id"]),
+                )
+            )
+        ).scalar_one_or_none()
+        assert audit_row is not None
+        assert isinstance(audit_row.actor_id, str)
+        assert isinstance(audit_row.entity_id, str)
+        assert audit_row.actor_id == str(admin_id)
 
     with patch(
         "app.graph.nodes.retrieve_historical_cases",
