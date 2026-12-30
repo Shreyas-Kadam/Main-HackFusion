@@ -42,6 +42,9 @@ async def run_intake_turn(input: dict) -> dict:
             "manual_form_required": True,
             "llm_skipped": True,
             "matched_keywords": screen["matched_keywords"],
+            "injection_flagged": bool(screen.get("injection_flagged", False)),
+            "injection_matches": list(screen.get("injection_matches", [])),
+            "quoted_injection": screen.get("quoted_injection"),
         }
 
     return await intake_extraction(
@@ -66,6 +69,10 @@ async def run_grievance_workflow(input: GrievanceGraphState) -> dict:
         "department_id": result.get("department_id"),
         "sensitive": bool(result.get("sensitive", False)),
         "identity_hiding": bool(result.get("identity_hiding", False)),
+        "injection_flagged": bool(result.get("injection_flagged", False)),
+        "injection_flags": list(result.get("injection_flags", [])),
+        "quoted_injection": result.get("quoted_injection"),
+        "policy_version": result.get("policy_version"),
         "priority_result": result.get("priority_result", {}),
         "sla_result": result.get("sla_result", {}),
         "normalized_text_en": result.get("normalized_text_en"),

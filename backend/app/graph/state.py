@@ -36,7 +36,10 @@ class GrievanceGraphState(TypedDict, total=False):
     warnings: list[str]
     trace_id: str | None
     policy_version: str
+    policy_version_id: str | None
     missing_answers: list[str]
+    injection_flagged: bool
     injection_flags: list[str]
+    quoted_injection: str | None
     sentiment: str | None
     ai_summary: str | None

@@ -171,7 +171,11 @@ async def submit_grievance(
             if graph_output.get("identity_hiding"):
                 grievance.identity_hiding = True
 
-            if route in ("SENSITIVE_REVIEW", "HUMAN_REVIEW") or not graph_output.get("department_id"):
+            if (
+                graph_output.get("injection_flagged")
+                or route in ("SENSITIVE_REVIEW", "HUMAN_REVIEW")
+                or not graph_output.get("department_id")
+            ):
                 grievance.status = "IN_REVIEW"
                 grievance.workflow_state = "HUMAN_REVIEW_PENDING"
                 existing_review = await get_human_review(session, grievance.id)

@@ -14,7 +14,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database.session import get_db_session
-from app.llm.embeddings import get_embedding_model
+from app.llm.embeddings import EmbeddingError, get_embedding_model
 
 
 async def find_duplicates(
@@ -35,7 +35,14 @@ async def find_duplicates(
     # If we have text but no embedding, generate one
     if embedding is None and text:
         embedding_model = get_embedding_model()
-        embedding = await embedding_model.embed_text(text)
+        try:
+            embedding = await embedding_model.embed_text(text)
+        except (EmbeddingError, RuntimeError, ValueError, OSError):
+            return {
+                "candidates": [],
+                "decision": "NONE",
+                "reason": "duplicate check unavailable: embedding failed",
+            }
 
     async def _run_search(session: AsyncSession) -> list[dict]:
         found = []
