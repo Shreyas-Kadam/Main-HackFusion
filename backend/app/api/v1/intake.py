@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_profile, get_db, get_settings_dependency
@@ -122,14 +122,59 @@ async def list_intake_sessions(
     )
 
 
-@router.post("/transcribe")
-async def transcribe_audio():
-    """Transcribe voice audio (Groq Whisper)."""
+_ALLOWED_AUDIO_TYPES = {
+    "audio/webm",
+    "audio/wav",
+    "audio/x-wav",
+    "audio/mpeg",
+    "audio/mp3",
+    "audio/ogg",
+    "audio/mp4",
+    "audio/m4a",
+}
+_MAX_AUDIO_BYTES = 25 * 1024 * 1024  # 25 MB
 
-    # The actual audio handling would need multipart upload; this is a stub
-    # that returns the mock transcript. Real implementation accepts audio file.
-    return {
-        "transcript": "",
-        "detected_language": "en",
-        "message": "Upload audio file to transcribe. Mock mode returns sample transcript.",
-    }
+
+@router.post("/transcribe")
+async def transcribe_audio(
+    profile: Annotated[Profile, Depends(get_current_profile)],
+    file: Annotated[UploadFile, File()],
+):
+    """Transcribe uploaded voice audio (Groq Whisper in real mode, deterministic in mock mode)."""
+    from app.llm.speech_to_text import TranscriptionError
+    from app.llm.speech_to_text import transcribe_audio as svc_transcribe
+
+    content_type = (file.content_type or "").lower().split(";", 1)[0].strip()
+    if content_type and content_type not in _ALLOWED_AUDIO_TYPES:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="unsupported_audio_type",
+        )
+
+    audio_bytes = await file.read(_MAX_AUDIO_BYTES + 1)
+    if not audio_bytes:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="empty_audio_file",
+        )
+    if len(audio_bytes) > _MAX_AUDIO_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+            detail="audio_file_too_large",
+        )
+
+    try:
+        result = await svc_transcribe(audio_bytes, filename=file.filename)
+    except TranscriptionError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=str(exc),
+        )
+
+    return envelope(
+        data={
+            **result,
+            "filename": file.filename,
+            "size_bytes": len(audio_bytes),
+        }
+    )
