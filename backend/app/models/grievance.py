@@ -19,6 +19,7 @@ if TYPE_CHECKING:
     from app.models.incident import Incident
     from app.models.intake import IntakeSession
     from app.models.notification import Notification
+    from app.models.recurrence import Reminder
     from app.models.review import HumanReview
     from app.models.user import CitizenProfile, Department, OfficerProfile
 
@@ -232,6 +233,11 @@ class Grievance(Base):
         back_populates="grievance",
     )
     intake_sessions: Mapped[list[IntakeSession]] = relationship(back_populates="grievance")
+    reminders: Mapped[list[Reminder]] = relationship(back_populates="grievance")
+    repair_evidence: Mapped[list[RepairEvidence]] = relationship(back_populates="grievance")
+    tasks: Mapped[list[GrievanceTask]] = relationship(back_populates="grievance")
+    deadlines: Mapped[list[GrievanceDeadline]] = relationship(back_populates="grievance")
+    policy_evaluations: Mapped[list[PolicyEvaluation]] = relationship(back_populates="grievance")
 
 
 class GrievanceEmbedding(Base):
@@ -657,3 +663,378 @@ class WorkflowJob(Base):
         sa.DateTime(timezone=True),
         nullable=True,
     )
+
+
+class RepairEvidence(Base):
+    """Repair evidence with photo verification (Extension 4)."""
+
+    __tablename__ = "repair_evidence"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        postgresql.UUID(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4,
+    )
+    grievance_id: Mapped[uuid.UUID] = mapped_column(
+        postgresql.UUID(as_uuid=True),
+        sa.ForeignKey("grievances.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    grievance: Mapped[Grievance] = relationship(back_populates="repair_evidence")
+    photo_before_url: Mapped[str | None] = mapped_column(sa.Text(), nullable=True)
+    photo_after_url: Mapped[str | None] = mapped_column(sa.Text(), nullable=True)
+    fingerprint_before: Mapped[str | None] = mapped_column(sa.Text(), nullable=True)
+    fingerprint_after: Mapped[str | None] = mapped_column(sa.Text(), nullable=True)
+    location_before: Mapped[dict[str, Any]] = mapped_column(
+        postgresql.JSONB(astext_type=sa.Text()),
+        server_default=sa.text("'{}'::jsonb"),
+        nullable=False,
+    )
+    location_after: Mapped[dict[str, Any]] = mapped_column(
+        postgresql.JSONB(astext_type=sa.Text()),
+        server_default=sa.text("'{}'::jsonb"),
+        nullable=False,
+    )
+    time_before: Mapped[datetime | None] = mapped_column(
+        sa.DateTime(timezone=True), nullable=True
+    )
+    time_after: Mapped[datetime | None] = mapped_column(
+        sa.DateTime(timezone=True), nullable=True
+    )
+    verdict: Mapped[str] = mapped_column(sa.Text(), server_default="PENDING", nullable=False)
+    reasons: Mapped[list[str]] = mapped_column(
+        postgresql.JSONB(astext_type=sa.Text()),
+        server_default=sa.text("'[]'::jsonb"),
+        nullable=False,
+    )
+    checked_by_profile_id: Mapped[uuid.UUID | None] = mapped_column(
+        postgresql.UUID(as_uuid=True),
+        sa.ForeignKey("profiles.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    checked_at: Mapped[datetime | None] = mapped_column(
+        sa.DateTime(timezone=True), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True),
+        server_default=sa.func.now(),
+        nullable=False,
+    )
+
+
+class GrievanceTask(Base):
+    """Linked tasks for a grievance (Extension 3)."""
+
+    __tablename__ = "grievance_tasks"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        postgresql.UUID(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4,
+    )
+    grievance_id: Mapped[uuid.UUID] = mapped_column(
+        postgresql.UUID(as_uuid=True),
+        sa.ForeignKey("grievances.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    grievance: Mapped[Grievance] = relationship(back_populates="tasks")
+    department_id: Mapped[uuid.UUID] = mapped_column(
+        postgresql.UUID(as_uuid=True),
+        sa.ForeignKey("departments.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    owner_officer_id: Mapped[uuid.UUID | None] = mapped_column(
+        postgresql.UUID(as_uuid=True),
+        sa.ForeignKey("officer_profiles.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    status: Mapped[str] = mapped_column(
+        sa.Text(), server_default="WAITING", nullable=False
+    )
+    deadline: Mapped[datetime | None] = mapped_column(
+        sa.DateTime(timezone=True), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True),
+        server_default=sa.func.now(),
+        nullable=False,
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True),
+        server_default=sa.func.now(),
+        nullable=False,
+        onupdate=sa.func.now(),
+    )
+    completed_at: Mapped[datetime | None] = mapped_column(
+        sa.DateTime(timezone=True), nullable=True
+    )
+
+
+class TaskDependency(Base):
+    """Task dependency relationships (Extension 3)."""
+
+    __tablename__ = "task_dependencies"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        postgresql.UUID(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4,
+    )
+    task_id: Mapped[uuid.UUID] = mapped_column(
+        postgresql.UUID(as_uuid=True),
+        sa.ForeignKey("grievance_tasks.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    depends_on_task_id: Mapped[uuid.UUID] = mapped_column(
+        postgresql.UUID(as_uuid=True),
+        sa.ForeignKey("grievance_tasks.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True),
+        server_default=sa.func.now(),
+        nullable=False,
+    )
+
+
+class TaskTransfer(Base):
+    """Task transfer history with loop detection (Extension 3)."""
+
+    __tablename__ = "task_transfers"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        postgresql.UUID(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4,
+    )
+    task_id: Mapped[uuid.UUID] = mapped_column(
+        postgresql.UUID(as_uuid=True),
+        sa.ForeignKey("grievance_tasks.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    from_department_id: Mapped[uuid.UUID] = mapped_column(
+        postgresql.UUID(as_uuid=True),
+        sa.ForeignKey("departments.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    to_department_id: Mapped[uuid.UUID] = mapped_column(
+        postgresql.UUID(as_uuid=True),
+        sa.ForeignKey("departments.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    transfer_reason: Mapped[str | None] = mapped_column(sa.Text(), nullable=True)
+    progress_since_last_transfer: Mapped[bool] = mapped_column(
+        sa.Boolean(), server_default=sa.false(), nullable=False
+    )
+    locked: Mapped[bool] = mapped_column(
+        sa.Boolean(), server_default=sa.false(), nullable=False
+    )
+    locked_by_senior_officer_id: Mapped[uuid.UUID | None] = mapped_column(
+        postgresql.UUID(as_uuid=True),
+        sa.ForeignKey("officer_profiles.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True),
+        server_default=sa.func.now(),
+        nullable=False,
+    )
+
+
+class GrievanceDeadline(Base):
+    """Deadlines for grievances (Extension 7)."""
+
+    __tablename__ = "grievance_deadlines"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        postgresql.UUID(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4,
+    )
+    grievance_id: Mapped[uuid.UUID] = mapped_column(
+        postgresql.UUID(as_uuid=True),
+        sa.ForeignKey("grievances.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    grievance: Mapped[Grievance] = relationship(back_populates="deadlines")
+    deadline_type: Mapped[str] = mapped_column(sa.Text(), nullable=False)
+    due_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), nullable=False
+    )
+    met: Mapped[bool] = mapped_column(sa.Boolean(), server_default=sa.false(), nullable=False)
+    missed_at: Mapped[datetime | None] = mapped_column(
+        sa.DateTime(timezone=True), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True),
+        server_default=sa.func.now(),
+        nullable=False,
+    )
+
+
+class EscalationTrigger(Base):
+    """Escalation triggers - counted once per trigger key (Extension 7)."""
+
+    __tablename__ = "escalation_triggers"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        postgresql.UUID(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4,
+    )
+    grievance_id: Mapped[uuid.UUID] = mapped_column(
+        postgresql.UUID(as_uuid=True),
+        sa.ForeignKey("grievances.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    trigger_key: Mapped[str] = mapped_column(sa.Text(), nullable=False, unique=True)
+    escalation_level: Mapped[int] = mapped_column(sa.Integer(), nullable=False)
+    triggered_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True),
+        server_default=sa.func.now(),
+        nullable=False,
+    )
+    counted: Mapped[bool] = mapped_column(
+        sa.Boolean(), server_default=sa.false(), nullable=False
+    )
+
+
+class PolicyVersion(Base):
+    """Policy version snapshots (Extension 1)."""
+
+    __tablename__ = "policy_versions"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        postgresql.UUID(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4,
+    )
+    version_label: Mapped[str] = mapped_column(sa.Text(), nullable=False, unique=True)
+    content_hash: Mapped[str] = mapped_column(sa.Text(), nullable=False)
+    status: Mapped[str] = mapped_column(sa.Text(), server_default="draft", nullable=False)
+    errors: Mapped[list[dict]] = mapped_column(
+        postgresql.JSONB(astext_type=sa.Text()),
+        server_default=sa.text("'[]'::jsonb"),
+        nullable=False,
+    )
+    activated_at: Mapped[datetime | None] = mapped_column(
+        sa.DateTime(timezone=True), nullable=True
+    )
+    activated_by_profile_id: Mapped[uuid.UUID | None] = mapped_column(
+        postgresql.UUID(as_uuid=True),
+        sa.ForeignKey("profiles.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True),
+        server_default=sa.func.now(),
+        nullable=False,
+    )
+
+
+class LocalRule(Base):
+    """Local rules overriding category master (Extension 1)."""
+
+    __tablename__ = "local_rules"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        postgresql.UUID(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4,
+    )
+    policy_version_id: Mapped[uuid.UUID] = mapped_column(
+        postgresql.UUID(as_uuid=True),
+        sa.ForeignKey("policy_versions.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    category_id: Mapped[str] = mapped_column(sa.Text(), nullable=False)
+    taluka: Mapped[str | None] = mapped_column(sa.Text(), nullable=True)
+    department_id: Mapped[uuid.UUID | None] = mapped_column(
+        postgresql.UUID(as_uuid=True),
+        sa.ForeignKey("departments.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    sla_days: Mapped[int | None] = mapped_column(sa.Integer(), nullable=True)
+    review_required: Mapped[bool] = mapped_column(
+        sa.Boolean(), server_default=sa.false(), nullable=False
+    )
+    evidence_mode: Mapped[str] = mapped_column(
+        sa.Text(), server_default="none", nullable=False
+    )
+    escalation_hours: Mapped[list[int]] = mapped_column(
+        postgresql.JSONB(astext_type=sa.Text()),
+        server_default=sa.text("'[]'::jsonb"),
+        nullable=False,
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True),
+        server_default=sa.func.now(),
+        nullable=False,
+    )
+
+
+class PolicyField(Base):
+    """Policy intake question fields (Extension 1)."""
+
+    __tablename__ = "policy_fields"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        postgresql.UUID(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4,
+    )
+    policy_version_id: Mapped[uuid.UUID] = mapped_column(
+        postgresql.UUID(as_uuid=True),
+        sa.ForeignKey("policy_versions.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    category_id: Mapped[str] = mapped_column(sa.Text(), nullable=False)
+    field_name: Mapped[str] = mapped_column(sa.Text(), nullable=False)
+    field_type: Mapped[str] = mapped_column(sa.Text(), server_default="text", nullable=False)
+    required: Mapped[bool] = mapped_column(
+        sa.Boolean(), server_default=sa.false(), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True),
+        server_default=sa.func.now(),
+        nullable=False,
+    )
+
+
+class PolicyEvaluation(Base):
+    """Per-grievance policy evaluation history (Extension 1)."""
+
+    __tablename__ = "policy_evaluations"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        postgresql.UUID(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4,
+    )
+    grievance_id: Mapped[uuid.UUID] = mapped_column(
+        postgresql.UUID(as_uuid=True),
+        sa.ForeignKey("grievances.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    grievance: Mapped[Grievance] = relationship(back_populates="policy_evaluations")
+    policy_version_id: Mapped[uuid.UUID] = mapped_column(
+        postgresql.UUID(as_uuid=True),
+        sa.ForeignKey("policy_versions.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    effective_route: Mapped[str] = mapped_column(sa.Text(), nullable=False)
+    department_id: Mapped[uuid.UUID | None] = mapped_column(
+        postgresql.UUID(as_uuid=True),
+        sa.ForeignKey("departments.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    sla_days: Mapped[int | None] = mapped_column(sa.Integer(), nullable=True)
+    sensitive: Mapped[bool] = mapped_column(
+        sa.Boolean(), server_default=sa.false(), nullable=False
+    )
+    evaluated_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True),
+        server_default=sa.func.now(),
+        nullable=False,
+    )
+

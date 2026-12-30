@@ -1,0 +1,264 @@
+"""Graph node implementations.
+
+Each node is an async function that takes GrievanceGraphState and returns an
+updated state.  Real implementations integrate:
+
+- Shubham: prescreen, policy, duplicate, sla_priority, action, human_review
+- Deepesh: intake, retrieval
+- Langfuse tracing: every node
+- Socket.IO events: key transitions
+"""
+
+from __future__ import annotations
+
+import logging
+
+from sqlalchemy.exc import SQLAlchemyError
+
+from app.agents.llm_based.intake import intake_extraction
+from app.agents.llm_based.retrieval import retrieve_historical_cases
+from app.agents.rule_based.duplicate import find_duplicates
+from app.agents.rule_based.policy import effective_policy
+from app.agents.rule_based.prescreen import prescreen
+from app.agents.rule_based.sla_priority import calculate_priority_and_sla
+from app.graph.state import GrievanceGraphState
+from app.observability.tracing import end_span, start_span
+from app.realtime.events import emit_event
+
+logger = logging.getLogger(__name__)
+
+
+async def _emit(grievance_id: str, event_type: str, payload: dict) -> None:
+    """Best-effort Socket.IO event emission (never crashes the graph)."""
+    try:
+        await emit_event(
+            room=f"grievance:{grievance_id}",
+            event_type=event_type,
+            payload=payload,
+        )
+    except (OSError, RuntimeError, ValueError) as exc:
+        logger.debug("Socket emit skipped for grievance %s: %s", grievance_id, exc)
+
+
+async def prescreen_node(state: GrievanceGraphState) -> GrievanceGraphState:
+    """Rule-based sensitive keyword pre-screen."""
+    span = start_span(trace_id=state.get("trace_id", ""), node_name="prescreen", agent_name="rule_based")
+    try:
+        result = prescreen(state.get("original_text", ""))
+        state["keyword_sensitive"] = result["keyword_sensitive"]
+        state["model_sensitive_signal"] = False
+        state["sensitive"] = state.get("sensitive", False) or result["keyword_sensitive"]
+        await _emit(
+            state.get("grievance_id", ""),
+            "agent:completed",
+            {"agent": "prescreen", "status": "completed", "sensitive": state["sensitive"]},
+        )
+    finally:
+        end_span(trace_id=state.get("trace_id", ""), span=span, status="completed")
+    return state
+
+
+async def intake_node(state: GrievanceGraphState) -> GrievanceGraphState:
+    """LLM-based intake extraction (Deepesh)."""
+    span = start_span(trace_id=state.get("trace_id", ""), node_name="intake", agent_name="llm_based")
+    try:
+        output = await intake_extraction(
+            text=state.get("original_text", ""),
+            language=state.get("original_language", "en"),
+        )
+        state["llm_calls_used"] = state.get("llm_calls_used", 0) + 1
+        state["normalized_text_en"] = output.get("normalized_text_en", state.get("original_text", ""))
+        state["category_id"] = output.get("category_id")
+        state["location"] = output.get("location", {})
+        state["sensitivity_signal"] = output.get("sensitivity_signal", False)
+        state["sentiment"] = output.get("sentiment")
+        state["ai_summary"] = output.get("summary")
+        state["missing_answers"] = output.get("missing_fields", [])
+        # Combine sensitivity signals
+        state["sensitive"] = (
+            state.get("sensitive", False)
+            or state.get("keyword_sensitive", False)
+            or output.get("sensitivity_signal", False)
+        )
+        await _emit(
+            state.get("grievance_id", ""),
+            "agent:completed",
+            {"agent": "intake", "status": "completed", "category": state.get("category_id")},
+        )
+    finally:
+        end_span(trace_id=state.get("trace_id", ""), span=span, status="completed")
+    return state
+
+
+async def policy_node(state: GrievanceGraphState) -> GrievanceGraphState:
+    """Rule-based policy and safety check (Shubham)."""
+    span = start_span(trace_id=state.get("trace_id", ""), node_name="policy", agent_name="rule_based")
+    try:
+        result = await effective_policy(
+            category_id=state.get("category_id"),
+            keyword_sensitive=state.get("keyword_sensitive", False),
+            model_sensitive_signal=state.get("model_sensitive_signal", False),
+            previously_sensitive=state.get("sensitive", False),
+        )
+        state["policy_route"] = result.get("route", "HUMAN_REVIEW")
+        state["department_id"] = result.get("department_id")
+        state["sensitive"] = result.get("sensitive", False)
+        state["identity_hiding"] = result.get("identity_hiding", False)
+        if result.get("sla_days"):
+            state.setdefault("sla_result", {})["sla_days"] = result["sla_days"]
+        await _emit(
+            state.get("grievance_id", ""),
+            "agent:completed",
+            {
+                "agent": "policy",
+                "status": "completed",
+                "route": state["policy_route"],
+                "sensitive": state["sensitive"],
+            },
+        )
+    except (SQLAlchemyError, RuntimeError, OSError):
+        state["policy_route"] = "HUMAN_REVIEW"
+        state["warnings"] = state.get("warnings", []) + [
+            "policy check deferred — database unavailable"
+        ]
+    finally:
+        end_span(trace_id=state.get("trace_id", ""), span=span, status="completed")
+    return state
+
+
+async def retrieval_node(state: GrievanceGraphState) -> GrievanceGraphState:
+    """Embedding-based case retrieval (Deepesh) with real pgvector search."""
+    span = start_span(trace_id=state.get("trace_id", ""), node_name="retrieval", agent_name="llm_based")
+    try:
+        result = await retrieve_historical_cases(
+            text=state.get("original_text", ""),
+            category_id=state.get("category_id"),
+            top_k=5,
+        )
+        state["retrieved_cases"] = result.get("retrieved_cases", [])
+        state["warnings"] = state.get("warnings", []) + result.get("warnings", [])
+        await _emit(
+            state.get("grievance_id", ""),
+            "agent:completed",
+            {
+                "agent": "rag",
+                "status": "completed",
+                "cases_found": len(state["retrieved_cases"]),
+            },
+        )
+    finally:
+        end_span(trace_id=state.get("trace_id", ""), span=span, status="completed")
+    return state
+
+
+async def duplicate_node(state: GrievanceGraphState) -> GrievanceGraphState:
+    """Rule-based duplicate detection (Deepesh) with real vector matching."""
+    span = start_span(trace_id=state.get("trace_id", ""), node_name="duplicate", agent_name="rule_based")
+    try:
+        result = await find_duplicates(
+            grievance_id=state.get("grievance_id", ""),
+            category_id=state.get("category_id"),
+            taluka=state.get("location", {}).get("taluka"),
+            locality=state.get("location", {}).get("locality"),
+            text=state.get("original_text", ""),
+        )
+        state["duplicate_candidates"] = result.get("candidates", [])
+        state["warnings"] = state.get("warnings", []) + [result.get("reason", "")]
+        await _emit(
+            state.get("grievance_id", ""),
+            "agent:completed",
+            {
+                "agent": "duplicate",
+                "status": "completed",
+                "decision": result.get("decision"),
+                "candidates": len(state["duplicate_candidates"]),
+            },
+        )
+    finally:
+        end_span(trace_id=state.get("trace_id", ""), span=span, status="completed")
+    return state
+
+
+async def sla_priority_node(state: GrievanceGraphState) -> GrievanceGraphState:
+    """Rule-based priority and SLA risk (Shubham)."""
+    span = start_span(trace_id=state.get("trace_id", ""), node_name="sla_priority", agent_name="rule_based")
+    try:
+        result = await calculate_priority_and_sla(
+            category_id=state.get("category_id"),
+            severity=state.get("sentiment", "medium"),
+        )
+        state["priority_result"] = result
+        state["sla_result"] = {
+            "risk_band": result.get("risk_band", "LOW"),
+            "sla_due_at": result.get("sla_due_at"),
+        }
+        await _emit(
+            state.get("grievance_id", ""),
+            "agent:completed",
+            {
+                "agent": "sla_priority",
+                "status": "completed",
+                "priority": result.get("priority"),
+                "risk_band": result.get("risk_band"),
+            },
+        )
+    finally:
+        end_span(trace_id=state.get("trace_id", ""), span=span, status="completed")
+    return state
+
+
+async def policy_gate_node(state: GrievanceGraphState) -> GrievanceGraphState:
+    """Final policy gate - route to action or human review."""
+    span = start_span(trace_id=state.get("trace_id", ""), node_name="policy_gate", agent_name="rule_based")
+    try:
+        route = state.get("policy_route", "AUTO_ASSIGN")
+        if route in ("SENSITIVE_REVIEW", "HUMAN_REVIEW"):
+            state["warnings"] = state.get("warnings", []) + [
+                f"case requires {route.lower().replace('_', ' ')}"
+            ]
+        await _emit(
+            state.get("grievance_id", ""),
+            "policy_gate:completed",
+            {"route": route, "sensitive": state.get("sensitive", False)},
+        )
+    finally:
+        end_span(trace_id=state.get("trace_id", ""), span=span, status="completed")
+    return state
+
+
+async def action_node(state: GrievanceGraphState) -> GrievanceGraphState:
+    """Rule-based action execution (Shubham)."""
+    span = start_span(trace_id=state.get("trace_id", ""), node_name="action", agent_name="rule_based")
+    try:
+        state["action_results"] = []
+        route = state.get("policy_route", "AUTO_ASSIGN")
+        if route == "AUTO_ASSIGN":
+            state["action_results"].append(
+                {
+                    "action": "assign_department",
+                    "success": True,
+                    "actor_type": "AI_SYSTEM",
+                }
+            )
+        await _emit(
+            state.get("grievance_id", ""),
+            "action:completed",
+            {"actions": state["action_results"]},
+        )
+    finally:
+        end_span(trace_id=state.get("trace_id", ""), span=span, status="completed")
+    return state
+
+
+async def human_review_node(state: GrievanceGraphState) -> GrievanceGraphState:
+    """Human review pause and resume (Shubham)."""
+    span = start_span(trace_id=state.get("trace_id", ""), node_name="human_review", agent_name="rule_based")
+    try:
+        await _emit(
+            state.get("grievance_id", ""),
+            "review:required",
+            {"grievance_id": state.get("grievance_id"), "route": state.get("policy_route")},
+        )
+    finally:
+        end_span(trace_id=state.get("trace_id", ""), span=span, status="completed")
+    return state

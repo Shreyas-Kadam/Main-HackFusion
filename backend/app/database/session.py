@@ -60,9 +60,17 @@ def get_engine() -> AsyncEngine:
         database_url = get_settings().database_url
         if not database_url:
             raise RuntimeError("DATABASE_URL is not configured.")
+        import os
+
+        pool_class = None
+        if os.environ.get("PYTEST_CURRENT_TEST"):
+            from sqlalchemy.pool import NullPool
+
+            pool_class = NullPool
         _engine = create_async_engine(
             normalize_async_database_url(database_url),
             pool_pre_ping=True,
+            poolclass=pool_class,
         )
     return _engine
 

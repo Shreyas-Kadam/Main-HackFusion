@@ -1,0 +1,235 @@
+"""Grievance API routes: create, list, detail, status update, timeline."""
+
+from __future__ import annotations
+
+from typing import Annotated
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.api.deps import get_current_profile, get_db, get_settings_dependency
+from app.config.settings import Settings
+from app.models.grievance import Grievance
+from app.models.user import Profile
+from app.repositories.grievance import (
+    get_grievance_by_id,
+    list_grievances_for_citizen,
+    list_grievances_for_department,
+    update_grievance_status,
+)
+from app.repositories.user import get_citizen_profile, get_officer_profile
+from app.schemas.common import envelope
+from app.schemas.grievance import (
+    AssignmentRequest,
+    GrievanceCreate,
+    GrievanceDetail,
+    GrievanceSummary,
+    StatusUpdateRequest,
+)
+from app.services.grievance import submit_grievance as svc_submit_grievance
+from app.services.grievance import update_status as svc_update_status
+
+router = APIRouter(tags=["grievances"])
+
+
+@router.post("", status_code=status.HTTP_201_CREATED)
+async def create_grievance_route(
+    payload: GrievanceCreate,
+    profile: Annotated[Profile, Depends(get_current_profile)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _settings: Annotated[Settings, Depends(get_settings_dependency)],
+):
+    """Submit a confirmed grievance with idempotency key.
+
+    Runs the full LangGraph workflow via the shared submission service.
+    """
+    citizen = await get_citizen_profile(db, profile.id)
+    if citizen is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="citizen_profile_not_found",
+        )
+
+    grievance = await svc_submit_grievance(
+        db,
+        citizen_id=citizen.id,
+        payload=payload,
+    )
+
+    return envelope(
+        data=GrievanceDetail.model_validate(grievance),
+        request_id="req_grievance_create",
+    )
+
+
+@router.get("")
+async def list_grievances(
+    profile: Annotated[Profile, Depends(get_current_profile)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+    limit: int = Query(20, ge=1, le=100),
+    cursor: str | None = Query(None),
+):
+    """List grievances - role-scoped.
+
+    Citizens see only their own grievances.
+    Officers see grievances in their department.
+    Admins see all grievances.
+    """
+    if profile.role == "citizen":
+        citizen = await get_citizen_profile(db, profile.id)
+        if citizen is None:
+            return envelope(data={"items": [], "next_cursor": None, "has_more": False})
+
+        items, has_more = await list_grievances_for_citizen(
+            db,
+            citizen.id,
+            limit=limit,
+            cursor=cursor,
+        )
+    elif profile.role in ("officer", "admin"):
+        officer = await get_officer_profile(db, profile.id)
+        if profile.role == "officer" and officer and officer.department_id:
+            items, has_more = await list_grievances_for_department(
+                db,
+                officer.department_id,
+                limit=limit,
+                cursor=cursor,
+            )
+        else:
+            # Admin or officer without department: see all
+            from sqlalchemy import desc, select
+
+            query = select(Grievance).order_by(desc(Grievance.submitted_at), desc(Grievance.id))
+            if cursor is not None:
+                from datetime import datetime
+
+                cursor_time = datetime.fromisoformat(cursor)
+                query = query.where(Grievance.submitted_at < cursor_time)
+            query = query.limit(limit + 1)
+            result = await db.execute(query)
+            rows = list(result.scalars().all())
+            has_more = len(rows) > limit
+            if has_more:
+                rows = rows[:limit]
+            items = rows
+    else:
+        return envelope(data={"items": [], "next_cursor": None, "has_more": False})
+
+    next_cursor = items[-1].submitted_at.isoformat() if items and has_more else None
+    return envelope(
+        data={
+            "items": [GrievanceSummary.model_validate(i) for i in items],
+            "next_cursor": next_cursor,
+            "has_more": has_more,
+        },
+    )
+
+
+@router.get("/{grievance_id}", response_model=None)
+async def get_grievance(
+    grievance_id: UUID,
+    profile: Annotated[Profile, Depends(get_current_profile)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    """Get a single grievance by ID."""
+    grievance = await get_grievance_by_id(db, grievance_id)
+    if grievance is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="grievance_not_found")
+
+    # Access control: citizen can only see their own
+    citizen = await get_citizen_profile(db, profile.id)
+    if profile.role == "citizen" and citizen and grievance.citizen_id != citizen.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="not_your_grievance",
+        )
+
+    return envelope(data=GrievanceDetail.model_validate(grievance))
+
+
+@router.get("/{grievance_id}/timeline")
+async def get_grievance_timeline(
+    grievance_id: UUID,
+    profile: Annotated[Profile, Depends(get_current_profile)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    """Get the status timeline for a grievance."""
+    grievance = await get_grievance_by_id(db, grievance_id)
+    if grievance is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="grievance_not_found")
+
+    from sqlalchemy import desc, select
+
+    from app.models.grievance import GrievanceStatusHistory
+
+    result = await db.execute(
+        select(GrievanceStatusHistory)
+        .where(GrievanceStatusHistory.grievance_id == grievance_id)
+        .order_by(desc(GrievanceStatusHistory.created_at))
+    )
+    history = result.scalars().all()
+
+    return envelope(
+        data={
+            "grievance_id": str(grievance_id),
+            "tracking_no": grievance.tracking_no,
+            "timeline": [
+                {
+                    "from_status": h.from_status,
+                    "to_status": h.to_status,
+                    "actor_type": h.actor_type,
+                    "note": h.note,
+                    "created_at": h.created_at.isoformat() if h.created_at else None,
+                }
+                for h in history
+            ],
+        },
+    )
+
+
+@router.patch("/{grievance_id}/status")
+async def patch_grievance_status(
+    grievance_id: UUID,
+    payload: StatusUpdateRequest,
+    profile: Annotated[Profile, Depends(get_current_profile)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    """Update a grievance status (officer/admin scoped)."""
+    grievance = await svc_update_status(
+        db,
+        grievance_id,
+        payload=payload,
+        actor_type="USER",
+        actor_id=profile.id,
+    )
+    if grievance is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="grievance_not_found")
+    await db.commit()
+    return envelope(data=GrievanceDetail.model_validate(grievance))
+
+
+@router.post("/{grievance_id}/assign")
+async def assign_grievance(
+    grievance_id: UUID,
+    payload: AssignmentRequest,
+    profile: Annotated[Profile, Depends(get_current_profile)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    """Assign a grievance to a department/officer."""
+    grievance = await get_grievance_by_id(db, grievance_id)
+    if grievance is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="grievance_not_found")
+
+    grievance.current_department_id = payload.department_id
+    grievance.current_officer_id = payload.officer_id
+    await update_grievance_status(
+        db,
+        grievance,
+        new_status=grievance.status,
+        actor_type="USER",
+        actor_id=profile.id,
+        note=payload.reason or "assigned",
+    )
+    await db.commit()
+    return envelope(data=GrievanceDetail.model_validate(grievance))

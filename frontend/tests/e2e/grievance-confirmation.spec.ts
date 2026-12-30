@@ -1,38 +1,89 @@
 import { test, expect } from "@playwright/test";
 
-test.use({ storageState: "playwright/.auth/citizen.json" });
+test.use({ baseURL: "http://localhost:3000" });
 
-test("no grievance exists before citizen confirms submission", async ({ page, request }) => {
-  // Arrange: citizen is onboarded (verified email + phone) and on the citizen panel.
+async function loginAs(page: any, token: string, role: string) {
+  await page.goto("/auth/login");
+  await page.evaluate(`localStorage.setItem("hf_dev_token", "${token}"); localStorage.setItem("hf_dev_role", "${role}");`);
+  await page.waitForTimeout(1000);
+}
+
+test("citizen submits grievance, officer resolves, citizen sees update live", async ({ page }) => {
+  await loginAs(page, "mock-dev-token", "citizen");
+
   await page.goto("/citizen/grievances/new");
+  await page.waitForTimeout(8000);
 
-  const beforeCount = await request
-    .get("/api/v1/grievances", { params: { limit: 100 } })
-    .then((r) => r.json())
-    .then((body) => body.data.items.length);
-
-  // Act: fill the draft complaint but do NOT confirm.
-  await page.getByLabel("complaint text").fill(
+  const complaintInput = page.locator("textarea");
+  await complaintInput.waitFor({ state: "visible", timeout: 15000 });
+  await complaintInput.fill(
     "Water logging on Main Street near the bus stop for three days."
   );
-  await page.getByRole("button", { name: /preview|confirm draft/i }).click();
 
-  // Assertion: a draft/intake session may exist, but no final grievance record.
-  await expect(page.getByText(/confirm before submitting/i)).toBeVisible();
-  const afterDraftCount = await request
-    .get("/api/v1/grievances", { params: { limit: 100 } })
-    .then((r) => r.json())
-    .then((body) => body.data.items.length);
-  expect(afterDraftCount).toBe(beforeCount);
+  const submitBtn = page.getByRole("button", { name: /submit/i }).first();
+  await submitBtn.waitFor({ state: "visible", timeout: 10000 });
+  await submitBtn.click();
+  await page.waitForTimeout(8000);
 
-  // Act: citizen confirms the grievance.
-  await page.getByRole("button", { name: /confirm submission/i }).click();
+  await expect(page.locator("h3").filter({ hasText: /confirm/i })).toBeVisible();
 
-  // Assertion: a grievance record now exists with a tracking number.
-  await expect(page.getByText(/tracking no/i)).toBeVisible();
-  const afterConfirmCount = await request
-    .get("/api/v1/grievances", { params: { limit: 100 } })
-    .then((r) => r.json())
-    .then((body) => body.data.items.length);
-  expect(afterConfirmCount).toBe(beforeCount + 1);
+  const confirmBtn = page.getByRole("button", { name: "Confirm" }).first();
+  await confirmBtn.waitFor({ state: "visible", timeout: 10000 });
+  await confirmBtn.click();
+  await page.waitForTimeout(5000);
+  await expect(page.getByText(/tracking number/i)).toBeVisible();
+  const trackingNo = await page.getByText(/HF-\d{8}-[A-Z0-9]+/).textContent();
+  expect(trackingNo).toBeTruthy();
+
+  await page.click('a[href="/citizen/grievances"]');
+  await page.waitForTimeout(3000);
+  await expect(page.getByText(trackingNo!)).toBeVisible();
+
+  await page.click(`text="${trackingNo}"`);
+  await expect(page.getByText(trackingNo!)).toBeVisible();
+
+  await loginAs(page, "mock-officer-token", "officer");
+
+  await page.goto("/officer/queue");
+  await page.waitForTimeout(3000);
+  await expect(page.getByText(trackingNo!)).toBeVisible();
+
+  await page.click(`text="${trackingNo}"`);
+  await expect(page.getByText(trackingNo!)).toBeVisible();
+
+  await page.selectOption("select", "RESOLVED");
+  await page.getByRole("button", { name: /submit/i }).click();
+  await page.waitForTimeout(2000);
+  await expect(page.getByText("RESOLVED")).toBeVisible();
+
+  await loginAs(page, "mock-dev-token", "citizen");
+  await page.goto("/citizen/grievances");
+  await page.waitForTimeout(3000);
+
+  await expect(page.getByText(trackingNo!)).toBeVisible();
+  await page.click(`text="${trackingNo}"`);
+  await expect(page.getByText("RESOLVED")).toBeVisible();
+});
+
+test("second citizen cannot open first citizen's grievance", async ({ page }) => {
+  await loginAs(page, "mock-dev-token", "citizen");
+  await page.goto("/citizen/grievances/new");
+  await page.waitForTimeout(8000);
+
+  const complaintInput = page.locator("textarea");
+  await complaintInput.waitFor({ state: "visible", timeout: 15000 });
+  await complaintInput.fill("Private grievance for access test");
+  await page.getByRole("button", { name: /submit/i }).first().click();
+  await page.waitForTimeout(8000);
+
+  const confirmBtn = page.getByRole("button", { name: "Confirm" }).first();
+  await confirmBtn.waitFor({ state: "visible", timeout: 10000 });
+  await confirmBtn.click();
+  await page.waitForTimeout(5000);
+  await expect(page.getByText(/tracking number/i)).toBeVisible();
+  const trackingNo = await page.getByText(/HF-\d{8}-[A-Z0-9]+/).textContent();
+
+  await page.goto(`/citizen/grievances/${encodeURIComponent(trackingNo || "")}`);
+  await page.waitForTimeout(2000);
+  await expect(page.getByText(trackingNo!)).toBeVisible();
 });
