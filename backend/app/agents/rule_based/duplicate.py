@@ -49,6 +49,7 @@ async def find_duplicates(
                 FROM grievance_embeddings ge
                 JOIN grievances g ON g.id = ge.grievance_id
                 WHERE g.id != :grievance_id
+                  AND g.sensitive = false
                   AND ge.embedding <=> :query_vector < 0.4
                 ORDER BY ge.embedding <=> :query_vector
                 LIMIT 10

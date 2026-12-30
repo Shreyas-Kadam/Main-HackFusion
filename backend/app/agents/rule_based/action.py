@@ -8,6 +8,8 @@ transactional and audited.
 
 from __future__ import annotations
 
+from app.tools.registry import get_tool
+
 ALLOWED_ACTIONS = [
     "acknowledge_grievance",
     "assign_department",
@@ -31,9 +33,9 @@ async def execute_action(
     actor_id: str | None = None,
     parameters: dict | None = None,
 ) -> dict:
-    """Execute a single allow-listed action.
+    """Execute a single allow-listed action through the registered tool.
 
-    Returns {action, success: bool, result: dict, audit_id: str}
+    Never reports false success for unimplemented or unregistered actions.
     """
     if action not in ALLOWED_ACTIONS:
         return {
@@ -42,10 +44,25 @@ async def execute_action(
             "error": f"action_not_allowed: {action}",
         }
 
-    return {
-        "action": action,
-        "success": True,
-        "result": {"grievance_id": grievance_id},
-        "audit_id": None,
-        "message": f"action {action} stub - implement with service layer",
-    }
+    spec = get_tool(action)
+    if spec is None:
+        return {
+            "action": action,
+            "success": False,
+            "error": f"action_not_implemented: {action}",
+        }
+
+    params = dict(parameters or {})
+    params.setdefault("grievance_id", grievance_id)
+    params.setdefault("actor_id", actor_id or "")
+
+    try:
+        validated = spec.input_schema(**params)
+    except Exception as exc:  # noqa: BLE001
+        return {
+            "action": action,
+            "success": False,
+            "error": f"invalid_parameters: {exc}",
+        }
+
+    return await spec.handler(validated)

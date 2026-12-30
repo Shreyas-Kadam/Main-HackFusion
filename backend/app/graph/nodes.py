@@ -84,7 +84,7 @@ async def intake_node(state: GrievanceGraphState) -> GrievanceGraphState:
         )
         state["llm_calls_used"] = state.get("llm_calls_used", 0) + 1
         state["normalized_text_en"] = output.get("normalized_text_en", state.get("original_text", ""))
-        if output.get("category_id"):
+        if not state.get("category_id") and output.get("category_id"):
             state["category_id"] = output.get("category_id")
         state["location"] = output.get("location", {})
         model_signal = bool(output.get("sensitivity_signal", False))
@@ -190,9 +190,24 @@ async def retrieval_node(state: GrievanceGraphState) -> GrievanceGraphState:
 
 
 async def duplicate_node(state: GrievanceGraphState) -> GrievanceGraphState:
-    """Rule-based duplicate detection (Deepesh) with real vector matching."""
+    """Rule-based duplicate detection (Deepesh) with real vector matching.
+
+    Skips embedding generation and candidate lookup for sensitive grievances.
+    """
     span = start_span(trace_id=state.get("trace_id", ""), node_name="duplicate", agent_name="rule_based")
     try:
+        if state.get("sensitive", False):
+            state["duplicate_candidates"] = []
+            state["warnings"] = state.get("warnings", []) + [
+                "duplicate check skipped — sensitive case"
+            ]
+            await _emit(
+                state.get("grievance_id", ""),
+                "agent:completed",
+                {"agent": "duplicate", "status": "skipped", "candidates": 0},
+            )
+            return state
+
         result = await find_duplicates(
             grievance_id=state.get("grievance_id", ""),
             category_id=state.get("category_id"),
@@ -219,14 +234,21 @@ async def duplicate_node(state: GrievanceGraphState) -> GrievanceGraphState:
 
 async def sla_priority_node(state: GrievanceGraphState) -> GrievanceGraphState:
     """Rule-based priority and SLA risk (Shubham)."""
+    from datetime import UTC, datetime
+
     span = start_span(trace_id=state.get("trace_id", ""), node_name="sla_priority", agent_name="rule_based")
     try:
+        sla_days = state.get("sla_result", {}).get("sla_days")
+        submitted_at = datetime.now(UTC)
         result = await calculate_priority_and_sla(
             category_id=state.get("category_id"),
-            severity=state.get("sentiment", "medium"),
+            sla_days=sla_days,
+            submitted_at=submitted_at,
+            severity=state.get("sentiment") or "medium",
         )
         state["priority_result"] = result
         state["sla_result"] = {
+            "sla_days": sla_days,
             "risk_band": result.get("risk_band", "LOW"),
             "sla_due_at": result.get("sla_due_at"),
         }
