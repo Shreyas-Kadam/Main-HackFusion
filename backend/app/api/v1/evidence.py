@@ -77,6 +77,7 @@ async def submit_evidence(
         fingerprint_after=compute_fingerprint(photo_after_url.encode()) if photo_after_url else None,
         location_before=location_before,
         location_after=location_after,
+        verdict=result.get("verdict", "NEEDS_MORE_EVIDENCE"),
     )
     await db.commit()
 

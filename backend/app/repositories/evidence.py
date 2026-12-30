@@ -32,6 +32,7 @@ async def create_repair_evidence(
     location_after: dict | None = None,
     time_before=None,
     time_after=None,
+    verdict: str = "NEEDS_MORE_EVIDENCE",
 ) -> RepairEvidence:
     evidence = RepairEvidence(
         grievance_id=grievance_id,
@@ -43,6 +44,7 @@ async def create_repair_evidence(
         location_after=location_after or {},
         time_before=time_before,
         time_after=time_after,
+        verdict=verdict,
     )
     session.add(evidence)
     await session.flush()
