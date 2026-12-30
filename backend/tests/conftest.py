@@ -33,6 +33,7 @@ _DYNAMIC_TABLES = (
     "policy_evaluations",
     "ai_execution_records",
     "audit_logs",
+    "scheduled_job_runs",
     "llm_cache",
     "llm_usage",
     "idempotency_keys",

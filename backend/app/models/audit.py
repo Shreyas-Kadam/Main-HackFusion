@@ -253,6 +253,70 @@ class AppClock(Base):
         sa.ForeignKey("profiles.id", ondelete="SET NULL"),
         nullable=True,
     )
+
+
+class ScheduledJobRun(Base):
+    """Durable execution log for scheduled background jobs (Phase 6)."""
+
+    __tablename__ = "scheduled_job_runs"
+    __table_args__ = (
+        sa.Index("ix_scheduled_job_runs_job_type_started", "job_type", "started_at"),
+        sa.Index("ix_scheduled_job_runs_status", "status"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        postgresql.UUID(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4,
+    )
+    job_type: Mapped[str] = mapped_column(sa.Text(), nullable=False)
+    execution_key: Mapped[str] = mapped_column(sa.Text(), unique=True, nullable=False)
+    status: Mapped[str] = mapped_column(
+        sa.Text(),
+        nullable=False,
+        server_default="RUNNING",
+    )
+    instance_id: Mapped[str | None] = mapped_column(sa.Text(), nullable=True)
+    attempt_count: Mapped[int] = mapped_column(
+        sa.Integer(),
+        nullable=False,
+        server_default="1",
+    )
+    scanned_count: Mapped[int] = mapped_column(
+        sa.Integer(),
+        nullable=False,
+        server_default="0",
+    )
+    processed_count: Mapped[int] = mapped_column(
+        sa.Integer(),
+        nullable=False,
+        server_default="0",
+    )
+    skipped_count: Mapped[int] = mapped_column(
+        sa.Integer(),
+        nullable=False,
+        server_default="0",
+    )
+    failed_count: Mapped[int] = mapped_column(
+        sa.Integer(),
+        nullable=False,
+        server_default="0",
+    )
+    error_summary: Mapped[str | None] = mapped_column(sa.Text(), nullable=True)
+    details: Mapped[dict[str, Any]] = mapped_column(
+        postgresql.JSONB(),
+        nullable=False,
+        server_default=sa.text("'{}'::jsonb"),
+    )
+    started_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True),
+        nullable=False,
+        server_default=sa.func.now(),
+    )
+    completed_at: Mapped[datetime | None] = mapped_column(
+        sa.DateTime(timezone=True),
+        nullable=True,
+    )
     updated_at: Mapped[datetime] = mapped_column(
         sa.DateTime(timezone=True),
         nullable=False,

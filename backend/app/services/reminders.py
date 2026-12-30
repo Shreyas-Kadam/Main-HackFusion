@@ -19,6 +19,7 @@ async def create_reminder(
     grievance_id: UUID | None = None,
     intake_session_id: UUID | None = None,
     sent_at: datetime | None = None,
+    idempotency_key: str | None = None,
 ) -> Reminder:
     reminder = Reminder(
         grievance_id=grievance_id,
@@ -26,6 +27,7 @@ async def create_reminder(
         reminder_type=reminder_type,
         channel=channel,
         sent_at=sent_at or await async_now(),
+        idempotency_key=idempotency_key,
     )
     session.add(reminder)
     await session.flush()

@@ -10,6 +10,7 @@ from app.models.audit import (
     IdempotencyKey,
     LlmCache,
     LlmUsage,
+    ScheduledJobRun,
 )
 from app.models.grievance import (
     Assignment,
@@ -78,6 +79,7 @@ __all__ = [
     "RecurrenceFinding",
     "Reminder",
     "RepairEvidence",
+    "ScheduledJobRun",
     "SlaEscalation",
     "TaskDependency",
     "TaskTransfer",

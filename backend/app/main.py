@@ -79,9 +79,14 @@ async def lifespan(app: FastAPI):
             await session.commit()
         break
 
+    from app.workers.scheduler import get_scheduler
+
+    scheduler = get_scheduler()
+    scheduler.start()
+
     yield
 
-    # Shutdown: nothing to clean up for now.
+    await scheduler.stop()
 
 
 def create_app() -> FastAPI:

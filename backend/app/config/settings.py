@@ -51,6 +51,18 @@ class Settings(BaseSettings):
     llm_daily_request_limit: int = 90
     llm_max_output_tokens: int = 800
 
+    scheduler_enabled: bool = False
+    scheduler_sla_scan_enabled: bool = True
+    scheduler_reminders_enabled: bool = True
+    scheduler_escalation_enabled: bool = True
+    scheduler_sla_scan_interval_seconds: int = Field(default=300, ge=5, le=86400)
+    scheduler_reminder_interval_seconds: int = Field(default=600, ge=5, le=86400)
+    scheduler_approaching_sla_hours: int = Field(default=24, ge=1, le=720)
+    scheduler_silent_citizen_hours: int = Field(default=48, ge=1, le=720)
+    scheduler_max_retries: int = Field(default=3, ge=0, le=10)
+    scheduler_retry_backoff_seconds: float = Field(default=1.0, ge=0.0, le=60.0)
+    scheduler_lock_lease_seconds: int = Field(default=120, ge=10, le=3600)
+
 
 @lru_cache
 def get_settings() -> Settings:
