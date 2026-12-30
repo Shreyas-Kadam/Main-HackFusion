@@ -2,42 +2,68 @@
 
 from __future__ import annotations
 
-from datetime import UTC
+from datetime import UTC, datetime
 from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_current_profile, get_db
+from app.api.deps import get_db, require_role
+from app.api.v1.grievances import _ensure_grievance_access
 from app.core.idempotency import idempotent
+from app.models.grievance import GrievanceTask, TaskTransfer
 from app.models.user import Profile
+from app.repositories.grievance import get_grievance_by_id
+from app.repositories.user import get_officer_profile
 from app.repositories.work_order import create_work_order
 from app.schemas.common import envelope
+from app.services.audit import write_audit
 from app.services.tasks import create_task as svc_create_task
 
 router = APIRouter(tags=["tasks"])
 
 
+def _parse_uuid(raw: str, detail: str) -> UUID:
+    try:
+        return UUID(str(raw))
+    except (ValueError, TypeError):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=detail)
+
+
 @router.get("")
 async def list_tasks(
-    profile: Annotated[Profile, Depends(get_current_profile)],
+    profile: Annotated[Profile, Depends(require_role(["officer", "admin"]))],
     db: Annotated[AsyncSession, Depends(get_db)],
     grievance_id: str | None = Query(None),
     limit: int = Query(20, ge=1, le=100),
     cursor: str | None = Query(None),
 ):
-    """List linked tasks."""
-    from sqlalchemy import desc, select
-
-    from app.models.grievance import GrievanceTask
-
+    """List linked tasks (scoped to officer department or admin)."""
     query = select(GrievanceTask)
+
+    if profile.role == "officer":
+        officer = await get_officer_profile(db, profile.id)
+        if officer is None or officer.department_id is None:
+            return envelope(data={"items": [], "next_cursor": None, "has_more": False})
+        query = query.where(GrievanceTask.department_id == officer.department_id)
+        if not officer.can_review_sensitive:
+            from app.models.grievance import Grievance
+
+            sens_grievances = (
+                await db.execute(select(Grievance).where(Grievance.sensitive.is_(True)))
+            ).scalars().all()
+            sens_ids = [g.id for g in sens_grievances]
+            if sens_ids:
+                query = query.where(GrievanceTask.grievance_id.notin_(sens_ids))
+
     if grievance_id:
-        query = query.where(GrievanceTask.grievance_id == grievance_id)
+        g_uuid = _parse_uuid(grievance_id, "invalid_grievance_id")
+        query = query.where(GrievanceTask.grievance_id == g_uuid)
+
     query = query.order_by(desc(GrievanceTask.created_at))
     if cursor:
-        from datetime import datetime
         query = query.where(GrievanceTask.created_at < datetime.fromisoformat(cursor))
     query = query.limit(limit + 1)
     result = await db.execute(query)
@@ -67,7 +93,7 @@ async def list_tasks(
 @router.post("")
 async def create_task(
     body: dict,
-    profile: Annotated[Profile, Depends(get_current_profile)],
+    profile: Annotated[Profile, Depends(require_role(["officer", "admin"]))],
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
     """Create a linked task (Extension 3)."""
@@ -78,20 +104,42 @@ async def create_task(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="grievance_id and department_id required",
         )
+    g_uuid = _parse_uuid(grievance_id, "invalid_grievance_id")
+    dept_uuid = _parse_uuid(department_id, "invalid_department_id")
+
+    grievance = await get_grievance_by_id(db, g_uuid)
+    if grievance is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="grievance_not_found")
+    await _ensure_grievance_access(db, grievance, profile, require_write=True)
+
+    owner_uuid = (
+        _parse_uuid(body["owner_officer_id"], "invalid_owner_officer_id")
+        if body.get("owner_officer_id")
+        else None
+    )
 
     async def _create() -> dict:
         task = await svc_create_task(
             db,
-            grievance_id=UUID(grievance_id),
-            department_id=UUID(department_id),
-            owner_officer_id=UUID(body["owner_officer_id"]) if body.get("owner_officer_id") else None,
+            grievance_id=g_uuid,
+            department_id=dept_uuid,
+            owner_officer_id=owner_uuid,
+        )
+        await write_audit(
+            db,
+            actor_type="USER",
+            actor_id=str(profile.id),
+            action="create_task",
+            entity_type="grievance_task",
+            entity_id=str(task.id),
+            reason="linked task created",
         )
         await db.commit()
         return {"task_id": str(task.id), "status": task.status}
 
     result = await idempotent(
         scope="task:create",
-        key=body.get("idempotency_key", f"task-{grievance_id}-{department_id}"),
+        key=body.get("idempotency_key", f"task-{g_uuid}-{dept_uuid}"),
         run=_create,
     )
     return envelope(data=result)
@@ -101,120 +149,168 @@ async def create_task(
 async def update_task_status(
     task_id: str,
     body: dict,
-    profile: Annotated[Profile, Depends(get_current_profile)],
+    profile: Annotated[Profile, Depends(require_role(["officer", "admin"]))],
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
     """Update a task status (Extension 3)."""
-    from sqlalchemy import select
+    t_uuid = _parse_uuid(task_id, "invalid_task_id")
 
-    from app.models.grievance import GrievanceTask
-
-    result = await db.execute(select(GrievanceTask).where(GrievanceTask.id == task_id))
+    result = await db.execute(select(GrievanceTask).where(GrievanceTask.id == t_uuid))
     task = result.scalar_one_or_none()
     if task is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="task_not_found")
+
+    if profile.role == "officer":
+        officer = await get_officer_profile(db, profile.id)
+        if officer is None or officer.department_id is None or task.department_id != officer.department_id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="outside_department_scope",
+            )
+        parent = await get_grievance_by_id(db, task.grievance_id)
+        if parent is not None and parent.sensitive and not officer.can_review_sensitive:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="sensitive_review_permission_required",
+            )
 
     new_status = body.get("status")
     valid_statuses = ["WAITING", "READY", "IN_PROGRESS", "DONE", "CANCELLED"]
     if new_status not in valid_statuses:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="invalid_status")
 
+    old_status = task.status
     task.status = new_status
     if new_status == "DONE":
-        from datetime import datetime
         task.completed_at = datetime.now(UTC)
     db.add(task)
+    await write_audit(
+        db,
+        actor_type="USER",
+        actor_id=str(profile.id),
+        action="update_task_status",
+        entity_type="grievance_task",
+        entity_id=str(task.id),
+        before_state={"status": old_status},
+        after_state={"status": new_status},
+        reason=body.get("note", "task status updated"),
+    )
     await db.commit()
-    return envelope(data={"task_id": task_id, "status": new_status})
+    return envelope(data={"task_id": str(task.id), "status": new_status})
 
 
 @router.post("/{task_id}/transfer")
 async def transfer_task(
     task_id: str,
     body: dict,
-    profile: Annotated[Profile, Depends(get_current_profile)],
+    profile: Annotated[Profile, Depends(require_role(["officer", "admin"]))],
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
     """Transfer a task between departments with loop rule (Extension 3)."""
-    from sqlalchemy import desc, select
-
-    from app.models.grievance import GrievanceTask, TaskTransfer
-
+    t_uuid = _parse_uuid(task_id, "invalid_task_id")
     to_department_id = body.get("to_department_id")
     if not to_department_id:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="to_department_id required")
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="to_department_id required",
+        )
+    to_dept_uuid = _parse_uuid(to_department_id, "invalid_to_department_id")
 
-    # Get the task
-    task_result = await db.execute(select(GrievanceTask).where(GrievanceTask.id == task_id))
+    task_result = await db.execute(select(GrievanceTask).where(GrievanceTask.id == t_uuid))
     task = task_result.scalar_one_or_none()
     if task is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="task_not_found")
 
-    from_department_id = str(task.department_id)
+    if profile.role == "officer":
+        officer = await get_officer_profile(db, profile.id)
+        if officer is None or officer.department_id is None or task.department_id != officer.department_id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="outside_department_scope",
+            )
+        parent = await get_grievance_by_id(db, task.grievance_id)
+        if parent is not None and parent.sensitive and not officer.can_review_sensitive:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="sensitive_review_permission_required",
+            )
 
-    # Loop rule: check if this is an unchanged A→B→A transfer with no progress
+    from_dept_uuid = task.department_id
+
+    # Loop rule: detect A -> B -> A transfer without progress using UUID equality
     previous_transfers = await db.execute(
         select(TaskTransfer)
-        .where(TaskTransfer.task_id == task_id)
+        .where(TaskTransfer.task_id == t_uuid)
         .order_by(desc(TaskTransfer.created_at))
     )
     transfers = list(previous_transfers.scalars().all())
+    progress_since_last = bool(body.get("progress_since_last_transfer", False)) if transfers else False
 
-    progress_since_last = False
-    if transfers:
-        # Simple check: if there's been any task status change after the last transfer
-        progress_since_last = body.get("progress_since_last_transfer", False)
-
-    # A→B→A without progress = lock the task
-    if (
+    is_ab_a_loop = bool(
         transfers
-        and transfers[0].to_department_id == to_department_id
-        and len(transfers) >= 2
-        and transfers[1].from_department_id == to_department_id
+        and transfers[0].from_department_id == to_dept_uuid
+        and transfers[0].to_department_id == from_dept_uuid
         and not progress_since_last
-    ):
-        # Lock the task - assign to senior officer
-        task.locked = True
+    )
+    if is_ab_a_loop:
+        task.status = "WAITING"
         db.add(task)
+        await write_audit(
+            db,
+            actor_type="USER",
+            actor_id=str(profile.id),
+            action="task_transfer_loop_locked",
+            entity_type="grievance_task",
+            entity_id=str(task.id),
+            reason="Loop detected: A->B->A without progress",
+        )
         await db.commit()
         return envelope(
             data={
-                "task_id": task_id,
+                "task_id": str(task.id),
                 "transferred": False,
                 "locked": True,
-                "reason": "Loop detected: A→B→A without progress. Task locked. Senior officer assigned.",
+                "reason": "Loop detected: A→B→A without progress. Task held for senior officer.",
             },
         )
 
-    # Record the transfer
     transfer = TaskTransfer(
-        task_id=task_id,
-        from_department_id=UUID(from_department_id) if from_department_id else None,
-        to_department_id=UUID(to_department_id),
+        task_id=t_uuid,
+        from_department_id=from_dept_uuid,
+        to_department_id=to_dept_uuid,
         transfer_reason=body.get("reason"),
         progress_since_last_transfer=progress_since_last,
     )
     db.add(transfer)
 
-    # Update task department
-    task.department_id = UUID(to_department_id)
+    task.department_id = to_dept_uuid
     db.add(task)
+    await write_audit(
+        db,
+        actor_type="USER",
+        actor_id=str(profile.id),
+        action="transfer_task",
+        entity_type="grievance_task",
+        entity_id=str(task.id),
+        before_state={"department_id": str(from_dept_uuid)},
+        after_state={"department_id": str(to_dept_uuid)},
+        reason=body.get("reason") or "department hand-off",
+    )
     await db.commit()
 
-    # Create work order for the new department
     await create_work_order(
         db,
         grievance_id=task.grievance_id,
-        department_id=UUID(to_department_id),
-        instructions=body.get("instructions", f"Task transferred to {to_department_id}"),
+        department_id=to_dept_uuid,
+        instructions=body.get("instructions", f"Task transferred to {to_dept_uuid}"),
     )
     await db.commit()
 
     return envelope(
         data={
-            "task_id": task_id,
+            "task_id": str(task.id),
             "transferred": True,
-            "from_department": from_department_id,
-            "to_department": to_department_id,
+            "from_department": str(from_dept_uuid),
+            "to_department": str(to_dept_uuid),
         },
     )

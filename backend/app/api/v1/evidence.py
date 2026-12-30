@@ -21,6 +21,20 @@ from app.schemas.common import envelope
 router = APIRouter(tags=["evidence"])
 
 
+def _safe_fingerprint_from_bytes(raw: bytes | None) -> str | None:
+    """Compute perceptual hash only for valid image bytes; return None for URL strings."""
+    if not raw:
+        return None
+    try:
+        return compute_fingerprint(raw)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _is_url_string(value: str | None) -> bool:
+    return bool(value and value.strip().lower().startswith(("http://", "https://")))
+
+
 @router.post("/{grievance_id}/submit")
 async def submit_evidence(
     grievance_id: str,
@@ -49,32 +63,54 @@ async def submit_evidence(
     location_before = body.get("location_before", {})
     location_after = body.get("location_after", {})
 
+    before_bytes = None if _is_url_string(photo_before_url) else (photo_before_url.encode() if photo_before_url else None)
+    after_bytes = None if _is_url_string(photo_after_url) else (photo_after_url.encode() if photo_after_url else None)
+    fp_before = _safe_fingerprint_from_bytes(before_bytes)
+    fp_after = _safe_fingerprint_from_bytes(after_bytes)
+
     async def _verify() -> dict:
-        # In mock mode, use deterministic fingerprint comparison
-        verdict_result = await verify_evidence(
-            grievance_id=grievance_id,
-            evidence_id=f"ev-{grievance_id}",
-            before_bytes=photo_before_url.encode() if photo_before_url else None,
-            after_bytes=photo_after_url.encode() if photo_after_url else None,
+        if (photo_before_url or photo_after_url) and (fp_before is None or fp_after is None):
+            return {
+                "grievance_id": str(grievance_uuid),
+                "evidence_id": f"ev-{grievance_uuid}",
+                "verdict": "NEEDS_MORE_EVIDENCE",
+                "matched": [],
+                "suspicious": [],
+                "uncertain": ["Image bytes required for perceptual verification; URL alone is not verified"],
+            }
+        return await verify_evidence(
+            grievance_id=str(grievance_uuid),
+            evidence_id=f"ev-{grievance_uuid}",
+            before_bytes=before_bytes,
+            after_bytes=after_bytes,
             before_location=location_before,
             after_location=location_after,
         )
-        return verdict_result
+
+    import hashlib
+
+    raw_idem = body.get("idempotency_key")
+    if raw_idem:
+        idem_key = str(raw_idem)
+    else:
+        digest = hashlib.sha256(
+            f"{photo_before_url or ''}|{photo_after_url or ''}".encode()
+        ).hexdigest()[:12]
+        idem_key = f"ev-{grievance_uuid}-{digest}"
 
     result = await idempotent(
         scope="evidence:verify",
-        key=f"ev-{grievance_id}",
+        key=idem_key,
         run=_verify,
     )
 
-    # Persist evidence record
     evidence = await create_repair_evidence(
         db,
-        grievance_id=UUID(grievance_id),
+        grievance_id=grievance_uuid,
         photo_before_url=photo_before_url,
         photo_after_url=photo_after_url,
-        fingerprint_before=compute_fingerprint(photo_before_url.encode()) if photo_before_url else None,
-        fingerprint_after=compute_fingerprint(photo_after_url.encode()) if photo_after_url else None,
+        fingerprint_before=fp_before,
+        fingerprint_after=fp_after,
         location_before=location_before,
         location_after=location_after,
         verdict=result.get("verdict", "NEEDS_MORE_EVIDENCE"),
