@@ -108,7 +108,7 @@ def _seed_grievance_fixtures(factory):
     from datetime import UTC, datetime
     from uuid import uuid4
 
-    from sqlalchemy import select
+    from sqlalchemy import select, text
 
     from app.models.grievance import Grievance
     from app.models.user import CitizenProfile, Department, OfficerProfile, Profile
@@ -127,6 +127,25 @@ def _seed_grievance_fixtures(factory):
             other_dept_officer_id = uuid4()
             duty_officer_id = __import__("uuid").UUID("00000000-0000-0000-0000-000000000002")
             senior_officer_id = __import__("uuid").UUID("00000000-0000-0000-0000-000000000003")
+
+            # Ensure parent auth.users rows exist before inserting profiles
+            # (required by fk_profiles_id_users on PostgreSQL; no-op on in-memory DB).
+            for auth_id, auth_email in (
+                (owner_id, "citizen@demo.in"),
+                (other_citizen_id, "other@demo.in"),
+                (duty_officer_id, "officer@demo.in"),
+                (senior_officer_id, "senior@demo.in"),
+                (other_dept_officer_id, "otherdept@demo.in"),
+                (no_dept_officer_id, "nodept@demo.in"),
+            ):
+                await session.execute(
+                    text(
+                        "INSERT INTO auth.users (id, email) "
+                        "VALUES (:id, :email) "
+                        "ON CONFLICT (id) DO NOTHING"
+                    ),
+                    {"id": auth_id, "email": auth_email},
+                )
 
             session.add_all([
                 Profile(id=owner_id, email="citizen@demo.in", role="citizen", email_verified_at=now),
