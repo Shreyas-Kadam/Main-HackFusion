@@ -106,10 +106,13 @@ async def list_grievances_for_department(
     *,
     limit: int = 20,
     cursor: str | None = None,
+    include_sensitive: bool = True,
 ) -> tuple[list[Grievance], bool]:
     from sqlalchemy import desc
 
     query = select(Grievance).where(Grievance.current_department_id == department_id)
+    if not include_sensitive:
+        query = query.where(Grievance.sensitive.is_(False))
     query = query.order_by(desc(Grievance.submitted_at), desc(Grievance.id))
     if cursor is not None:
         from datetime import datetime

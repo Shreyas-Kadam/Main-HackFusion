@@ -8,7 +8,6 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import (
-    get_current_profile,
     get_db,
     require_role,
 )
@@ -19,7 +18,7 @@ router = APIRouter(tags=["admin"])
 
 @router.get("/dashboard")
 async def admin_dashboard(
-    profile: Annotated[Profile, Depends(get_current_profile)],
+    profile: Annotated[Profile, Depends(require_role(["admin"]))],
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
     """Admin system-wide dashboard KPIs."""

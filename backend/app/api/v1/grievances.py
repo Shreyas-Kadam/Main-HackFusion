@@ -8,7 +8,12 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_current_profile, get_db, get_settings_dependency
+from app.api.deps import (
+    get_current_profile,
+    get_db,
+    get_settings_dependency,
+    require_role,
+)
 from app.config.settings import Settings
 from app.models.grievance import Grievance
 from app.models.user import Profile
@@ -31,6 +36,65 @@ from app.services.grievance import submit_grievance as svc_submit_grievance
 from app.services.grievance import update_status as svc_update_status
 
 router = APIRouter(tags=["grievances"])
+
+
+async def _ensure_grievance_access(
+    db: AsyncSession,
+    grievance: Grievance,
+    profile: Profile,
+    *,
+    require_write: bool = False,
+) -> None:
+    """Enforce role, ownership, department scope, and sensitivity rules.
+
+    Deny by default; missing citizen or officer/department associations never
+    grant access.
+    """
+    if profile.role == "admin":
+        return
+
+    if profile.role == "citizen":
+        if require_write:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="insufficient_role",
+            )
+        citizen = await get_citizen_profile(db, profile.id)
+        if citizen is None:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="citizen_profile_not_found",
+            )
+        if grievance.citizen_id != citizen.id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="not_your_grievance",
+            )
+        return
+
+    if profile.role == "officer":
+        officer = await get_officer_profile(db, profile.id)
+        if officer is None or officer.department_id is None:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="officer_department_required",
+            )
+        if grievance.current_department_id != officer.department_id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="outside_department_scope",
+            )
+        if grievance.sensitive and not officer.can_review_sensitive:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="sensitive_review_permission_required",
+            )
+        return
+
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="insufficient_role",
+    )
 
 
 @router.post("", status_code=status.HTTP_201_CREATED)
@@ -87,32 +151,34 @@ async def list_grievances(
             limit=limit,
             cursor=cursor,
         )
-    elif profile.role in ("officer", "admin"):
+    elif profile.role == "officer":
         officer = await get_officer_profile(db, profile.id)
-        if profile.role == "officer" and officer and officer.department_id:
-            items, has_more = await list_grievances_for_department(
-                db,
-                officer.department_id,
-                limit=limit,
-                cursor=cursor,
-            )
-        else:
-            # Admin or officer without department: see all
-            from sqlalchemy import desc, select
+        if officer is None or officer.department_id is None:
+            return envelope(data={"items": [], "next_cursor": None, "has_more": False})
 
-            query = select(Grievance).order_by(desc(Grievance.submitted_at), desc(Grievance.id))
-            if cursor is not None:
-                from datetime import datetime
+        items, has_more = await list_grievances_for_department(
+            db,
+            officer.department_id,
+            limit=limit,
+            cursor=cursor,
+            include_sensitive=bool(officer.can_review_sensitive),
+        )
+    elif profile.role == "admin":
+        from sqlalchemy import desc, select
 
-                cursor_time = datetime.fromisoformat(cursor)
-                query = query.where(Grievance.submitted_at < cursor_time)
-            query = query.limit(limit + 1)
-            result = await db.execute(query)
-            rows = list(result.scalars().all())
-            has_more = len(rows) > limit
-            if has_more:
-                rows = rows[:limit]
-            items = rows
+        query = select(Grievance).order_by(desc(Grievance.submitted_at), desc(Grievance.id))
+        if cursor is not None:
+            from datetime import datetime
+
+            cursor_time = datetime.fromisoformat(cursor)
+            query = query.where(Grievance.submitted_at < cursor_time)
+        query = query.limit(limit + 1)
+        result = await db.execute(query)
+        rows = list(result.scalars().all())
+        has_more = len(rows) > limit
+        if has_more:
+            rows = rows[:limit]
+        items = rows
     else:
         return envelope(data={"items": [], "next_cursor": None, "has_more": False})
 
@@ -137,13 +203,7 @@ async def get_grievance(
     if grievance is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="grievance_not_found")
 
-    # Access control: citizen can only see their own
-    citizen = await get_citizen_profile(db, profile.id)
-    if profile.role == "citizen" and citizen and grievance.citizen_id != citizen.id:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="not_your_grievance",
-        )
+    await _ensure_grievance_access(db, grievance, profile, require_write=False)
 
     return envelope(data=GrievanceDetail.model_validate(grievance))
 
@@ -158,6 +218,8 @@ async def get_grievance_timeline(
     grievance = await get_grievance_by_id(db, grievance_id)
     if grievance is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="grievance_not_found")
+
+    await _ensure_grievance_access(db, grievance, profile, require_write=False)
 
     from sqlalchemy import desc, select
 
@@ -192,10 +254,16 @@ async def get_grievance_timeline(
 async def patch_grievance_status(
     grievance_id: UUID,
     payload: StatusUpdateRequest,
-    profile: Annotated[Profile, Depends(get_current_profile)],
+    profile: Annotated[Profile, Depends(require_role(["officer", "admin"]))],
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
     """Update a grievance status (officer/admin scoped)."""
+    grievance = await get_grievance_by_id(db, grievance_id)
+    if grievance is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="grievance_not_found")
+
+    await _ensure_grievance_access(db, grievance, profile, require_write=True)
+
     grievance = await svc_update_status(
         db,
         grievance_id,
@@ -213,13 +281,23 @@ async def patch_grievance_status(
 async def assign_grievance(
     grievance_id: UUID,
     payload: AssignmentRequest,
-    profile: Annotated[Profile, Depends(get_current_profile)],
+    profile: Annotated[Profile, Depends(require_role(["officer", "admin"]))],
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
     """Assign a grievance to a department/officer."""
     grievance = await get_grievance_by_id(db, grievance_id)
     if grievance is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="grievance_not_found")
+
+    await _ensure_grievance_access(db, grievance, profile, require_write=True)
+
+    if profile.role == "officer":
+        officer = await get_officer_profile(db, profile.id)
+        if officer is None or officer.department_id is None or payload.department_id != officer.department_id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="outside_department_scope",
+            )
 
     grievance.current_department_id = payload.department_id
     grievance.current_officer_id = payload.officer_id

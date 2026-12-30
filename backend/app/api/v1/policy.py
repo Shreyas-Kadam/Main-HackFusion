@@ -7,7 +7,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_current_profile, get_db
+from app.api.deps import get_current_profile, get_db, require_role
 from app.core.idempotency import idempotent
 from app.models.user import Profile
 from app.policy.activation import (
@@ -52,7 +52,7 @@ async def list_policy_versions(
 @router.post("/validate")
 async def validate_policy(
     body: dict,
-    profile: Annotated[Profile, Depends(get_current_profile)],
+    profile: Annotated[Profile, Depends(require_role(["admin"]))],
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
     """Validate a policy update without applying it."""
@@ -70,7 +70,7 @@ async def validate_policy(
 @router.post("/activate")
 async def activate_policy(
     body: dict,
-    profile: Annotated[Profile, Depends(get_current_profile)],
+    profile: Annotated[Profile, Depends(require_role(["admin"]))],
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
     """Validate and activate a policy update (Extension 1)."""
