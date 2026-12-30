@@ -7,7 +7,9 @@ Never invents a location, category or fact.
 
 from __future__ import annotations
 
-from app.llm.gateway import chat_completion
+import json
+
+from app.llm.gateway import LLMBudgetExceeded, chat_completion
 
 
 async def intake_extraction(
@@ -39,10 +41,16 @@ async def intake_extraction(
     try:
         result = await chat_completion(messages=prompt, max_tokens=400)
         content = result.get("content", "{}")
-        import json
-
         parsed = json.loads(content)
-    except Exception:
+    except (
+        json.JSONDecodeError,
+        KeyError,
+        TypeError,
+        ValueError,
+        OSError,
+        RuntimeError,
+        LLMBudgetExceeded,
+    ):
         # Fallback: mock-style deterministic extraction
         lower = text.lower()
         if any(k in lower for k in ("pothole", "road", "street")):

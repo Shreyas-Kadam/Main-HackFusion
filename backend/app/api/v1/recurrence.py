@@ -2,29 +2,33 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+import logging
+from datetime import UTC, datetime
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_current_profile, get_db, get_settings_dependency
+from app.api.deps import get_current_profile, get_db
 from app.core.idempotency import idempotent
 from app.models.user import Profile
 from app.recurrence.findings import detect_recurrence
 from app.schemas.common import envelope
 
+logger = logging.getLogger(__name__)
 router = APIRouter(tags=["recurrence"])
 
 
 @router.get("")
 async def list_recurrence_findings(
-    profile: Profile = Depends(get_current_profile),
-    db: AsyncSession = Depends(get_db),
+    profile: Annotated[Profile, Depends(get_current_profile)],
+    db: Annotated[AsyncSession, Depends(get_db)],
     taluka: str | None = Query(None),
     locality: str | None = Query(None),
 ):
     """List recurring-problem findings (Extension 6)."""
     from sqlalchemy import select
+
     from app.models.recurrence import RecurrenceFinding
 
     query = select(RecurrenceFinding)
@@ -56,8 +60,8 @@ async def list_recurrence_findings(
 @router.post("/detect")
 async def detect_recurrence_endpoint(
     body: dict,
-    profile: Profile = Depends(get_current_profile),
-    db: AsyncSession = Depends(get_db),
+    profile: Annotated[Profile, Depends(get_current_profile)],
+    db: Annotated[AsyncSession, Depends(get_db)],
 ):
     """Detect recurrence for a taluka+locality (Extension 6)."""
     taluka = body.get("taluka")
@@ -73,8 +77,8 @@ async def detect_recurrence_endpoint(
     for d in report_dates:
         try:
             parsed_dates.append(datetime.fromisoformat(d))
-        except Exception:
-            pass
+        except ValueError:
+            logger.debug("Skipping invalid ISO date in recurrence detect: %r", d)
 
     result = detect_recurrence(
         taluka=taluka,
@@ -87,6 +91,7 @@ async def detect_recurrence_endpoint(
     # Persist finding
     async def _save() -> dict:
         from sqlalchemy import select
+
         from app.models.recurrence import RecurrenceFinding
 
         existing = await db.execute(
@@ -128,11 +133,12 @@ async def detect_recurrence_endpoint(
 async def recurrence_decision(
     finding_id: str,
     body: dict,
-    profile: Profile = Depends(get_current_profile),
-    db: AsyncSession = Depends(get_db),
+    profile: Annotated[Profile, Depends(get_current_profile)],
+    db: Annotated[AsyncSession, Depends(get_db)],
 ):
     """Approve or dismiss a recurrence inspection proposal (Extension 6)."""
     from sqlalchemy import select
+
     from app.models.recurrence import RecurrenceFinding
 
     result = await db.execute(
@@ -147,21 +153,37 @@ async def recurrence_decision(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="invalid_decision")
 
     finding.officer_decision = decision
-    from datetime import datetime, timezone
-    finding.decided_at = datetime.now(timezone.utc)
+    from datetime import datetime
+    finding.decided_at = datetime.now(UTC)
     db.add(finding)
     await db.commit()
 
-    # If approved, create a work order
+    # If approved, create a work order linked to an existing grievance
+    # in the same locality (avoid all-zero UUIDs that break FKs).
     if decision == "approved":
-        from app.services.work_order import create_work_order_service
-        await create_work_order_service(
-            db,
-            grievance_id=UUID("00000000-0000-0000-0000-000000000000"),  # placeholder - recurrence work order
-            department_id=UUID("00000000-0000-0000-0000-000000000000"),
-            instructions=f"Inspect recurring problem in {finding.taluka}, {finding.locality}",
+        from sqlalchemy import select
+
+        from app.models.grievance import Grievance
+        from app.models.user import Department
+
+        grievance_result = await db.execute(
+            select(Grievance)
+            .where(Grievance.taluka == finding.taluka, Grievance.locality == finding.locality)
+            .limit(1)
         )
-        await db.commit()
+        grievance = grievance_result.scalar_one_or_none()
+        dept_result = await db.execute(select(Department).limit(1))
+        department = dept_result.scalar_one_or_none()
+        if grievance and department:
+            from app.services.work_order import create_work_order_service
+
+            await create_work_order_service(
+                db,
+                grievance_id=grievance.id,
+                department_id=department.id,
+                instructions=f"Inspect recurring problem in {finding.taluka}, {finding.locality}",
+            )
+            await db.commit()
 
     return envelope(
         data={

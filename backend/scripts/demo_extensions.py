@@ -7,9 +7,6 @@ blueprint. Run with: python scripts/demo_extensions.py
 from __future__ import annotations
 
 import asyncio
-import json
-import uuid
-from datetime import datetime, timedelta, timezone
 
 
 def print_header(title: str) -> None:

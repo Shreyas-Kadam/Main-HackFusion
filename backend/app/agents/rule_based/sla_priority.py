@@ -7,7 +7,7 @@ priority, due date, risk band, explanation and rule version.
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 
 async def calculate_priority_and_sla(
@@ -24,7 +24,7 @@ async def calculate_priority_and_sla(
     Returns {priority, priority_score, sla_due_at, risk_band, explanation,
              rule_version}
     """
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     due = None
     if sla_days and submitted_at:
         due = submitted_at + timedelta(days=sla_days)

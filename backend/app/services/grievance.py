@@ -6,8 +6,8 @@ from uuid import UUID, uuid4
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.clock import async_now
 from app.core.idempotency import idempotent
+from app.graph.runner import run_grievance_workflow
 from app.models.grievance import Grievance
 from app.repositories.grievance import (
     create_grievance,
@@ -17,8 +17,47 @@ from app.repositories.grievance import (
     list_grievances_for_citizen,
     update_grievance_status,
 )
-from app.repositories.user import get_citizen_profile
+from app.repositories.user import get_citizen_profile, get_profile_by_id
 from app.schemas.grievance import GrievanceCreate, StatusUpdateRequest
+from app.services.audit import write_audit
+
+# Map extractor category slugs to seeded category master IDs (C001-C010).
+CATEGORY_SLUG_TO_ID = {
+    "road_repair": "C001",
+    "pothole": "C001",
+    "road_damage": "C001",
+    "water_supply": "C002",
+    "water_leak": "C002",
+    "pipe_burst": "C002",
+    "streetlight_fault": "C003",
+    "streetlight": "C003",
+    "electricity": "C004",
+    "power": "C004",
+    "garbage_not_collected": "C004",
+    "garbage": "C004",
+    "drainage_blockage": "C005",
+    "drainage": "C005",
+    "public_health_hazard": "C006",
+    "health_hazard": "C006",
+    "encroachment": "C007",
+    "noise_complaint": "C008",
+    "noise": "C008",
+    "streetlight_pole_damage": "C009",
+    "pole_damage": "C009",
+    "water_quality_issue": "C010",
+    "water_quality": "C010",
+    "other": None,
+}
+
+
+def map_category_to_seeded_id(category_id: str | None) -> str | None:
+    """Map an extractor category slug to a seeded category master ID."""
+    if not category_id:
+        return None
+    if category_id in CATEGORY_SLUG_TO_ID:
+        return CATEGORY_SLUG_TO_ID[category_id]
+    # Already looks like a seeded ID (C001-C010) or custom ID
+    return category_id
 
 
 async def submit_grievance(
@@ -26,18 +65,19 @@ async def submit_grievance(
     *,
     citizen_id: UUID,
     payload: GrievanceCreate,
+    run_graph: bool = True,
 ) -> Grievance:
-    """Create a grievance with idempotency protection."""
-    from app.core.clock import async_now as _now
+    """Create a grievance with idempotency protection and run the graph."""
 
-    now = await _now()
+    async def _create() -> Grievance:
+        from app.core.clock import async_now as _now
 
-    async def _create() -> dict:
-        # In mock mode, citizen profile may not exist; proceed anyway
+        now = await _now()
+
         citizen = await get_citizen_profile(session, citizen_id)
         if citizen is None:
-            # Create a minimal citizen record for mock mode
             from app.models.user import CitizenProfile, Profile
+
             profile = await get_profile_by_id(session, citizen_id)
             if profile is None:
                 profile = Profile(
@@ -57,20 +97,22 @@ async def submit_grievance(
             session.add(citizen)
             await session.flush()
 
-        existing = await get_grievance_by_idempotency_key(session, payload.idempotency_key)
+        existing = await get_grievance_by_idempotency_key(
+            session, payload.idempotency_key
+        )
         if existing is not None:
-            return {
-                "id": str(existing.id),
-                "tracking_no": existing.tracking_no,
-                "status": existing.status,
-            }
+            return existing
 
-        tracking_no = f"HF-{now.strftime('%Y%m%d')}-{uuid4().hex[:8].upper()}"
+        category_id = map_category_to_seeded_id(payload.category_id)
+
+        tracking_no = (
+            f"HF-{now.strftime('%Y%m%d')}-{uuid4().hex[:8].upper()}"
+        )
         grievance = await create_grievance(
             session,
             tracking_no=tracking_no,
             citizen_id=citizen_id,
-            category_id=payload.category_id,
+            category_id=category_id,
             original_text=payload.original_text,
             normalized_text_en=None,
             original_language=payload.original_language,
@@ -79,18 +121,96 @@ async def submit_grievance(
             idempotency_key=payload.idempotency_key,
         )
         await session.commit()
-        return {
-            "id": str(grievance.id),
-            "tracking_no": grievance.tracking_no,
-            "status": grievance.status,
-        }
+        await session.refresh(grievance)
+
+        if run_graph:
+            graph_input: dict = {
+                "grievance_id": str(grievance.id),
+                "citizen_id": str(citizen.id),
+                "original_text": payload.original_text,
+                "original_language": payload.original_language or "en",
+                "normalized_text_en": "",
+                "category_id": category_id,
+                "location": {
+                    "taluka": payload.taluka,
+                    "locality": payload.locality,
+                },
+                "sensitive": False,
+                "keyword_sensitive": False,
+                "model_sensitive_signal": False,
+                "llm_calls_used": 0,
+                "identity_hiding": False,
+                "policy_route": "",
+                "embedding_ref": None,
+                "retrieved_cases": [],
+                "duplicate_candidates": [],
+                "priority_result": {},
+                "sla_result": {},
+                "human_review_id": None,
+                "action_results": [],
+                "warnings": [],
+                "trace_id": None,
+                "policy_version": "V1",
+                "missing_answers": [],
+                "injection_flags": [],
+                "sentiment": None,
+                "ai_summary": None,
+            }
+
+            graph_output = await run_grievance_workflow(graph_input)
+
+            route = graph_output.get("policy_route", "AUTO_ASSIGN")
+            if route in ("SENSITIVE_REVIEW", "HUMAN_REVIEW"):
+                grievance.status = "IN_REVIEW"
+                grievance.workflow_state = "HUMAN_REVIEW_PENDING"
+            else:
+                grievance.status = "ASSIGNED"
+                grievance.workflow_state = "AUTO_ASSIGNED"
+
+            if graph_output.get("department_id"):
+                grievance.current_department_id = graph_output[
+                    "department_id"
+                ]
+
+            priority_result = graph_output.get("priority_result", {})
+            if priority_result.get("priority"):
+                grievance.priority = priority_result["priority"]
+            if priority_result.get("priority_score") is not None:
+                grievance.priority_score = priority_result["priority_score"]
+
+            sla_result = graph_output.get("sla_result", {})
+            if sla_result.get("sla_due_at"):
+                grievance.sla_due_at = sla_result["sla_due_at"]
+
+            for action in graph_output.get("action_results", []):
+                await write_audit(
+                    db=session,
+                    actor_type=action.get("actor_type", "AI_SYSTEM"),
+                    action=action.get("action", "unknown"),
+                    entity_type="grievance",
+                    entity_id=str(grievance.id),
+                    actor_id=action.get("actor_id"),
+                    reason=action.get("reason", "graph action"),
+                    model_name=action.get("model_name"),
+                    confidence=action.get("confidence"),
+                )
+
+            await session.commit()
+            await session.refresh(grievance)
+
+        return grievance
 
     result = await idempotent(
         scope="grievance:create",
         key=payload.idempotency_key,
         run=_create,
     )
-    return await get_grievance_by_tracking_no(session, result["tracking_no"])
+    if isinstance(result, dict):
+        inner = result.get("result", result)
+        tracking_no = inner.tracking_no if hasattr(inner, "tracking_no") else inner.get("tracking_no")
+    else:
+        tracking_no = result.tracking_no
+    return await get_grievance_by_tracking_no(session, tracking_no)
 
 
 async def get_grievance_detail(
@@ -107,7 +227,9 @@ async def list_citizen_grievances(
     limit: int = 20,
     cursor: str | None = None,
 ):
-    return await list_grievances_for_citizen(session, citizen_id, limit=limit, cursor=cursor)
+    return await list_grievances_for_citizen(
+        session, citizen_id, limit=limit, cursor=cursor
+    )
 
 
 async def update_status(

@@ -1,88 +1,94 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { supabase } from "@/lib/supabase";
-
-const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
-
-async function fetchWithToken(path: string, token: string, options?: RequestInit) {
-  const res = await fetch(`${API_URL}${path}`, {
-    headers: { Authorization: `Bearer ${token}` },
-    ...options,
-  });
-  if (!res.ok) throw new Error(`Failed to fetch ${path}`);
-  return res.json();
-}
+import { useAuth } from "@/components/auth-provider";
+import { useAdminAuditLogs } from "@/hooks";
+import { useLang } from "@/lib/i18n";
+import {
+  EmptyState,
+  ErrorBanner,
+  PageLoadingSkeleton,
+  StubNotice,
+} from "@/components/shared";
 
 export default function AuditLogsPage() {
-  const [logs, setLogs] = useState<any[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [token, setToken] = useState<string | null>(null);
+  const { token } = useAuth();
+  const { t } = useLang();
+  const auditQuery = useAdminAuditLogs(token);
 
-  useEffect(() => {
-    let mounted = true;
-    (async () => {
-      const { data } = await supabase.auth.getSession();
-      if (data?.session) {
-        setToken(data.session.access_token);
-        try {
-          const res = await fetchWithToken("/api/v1/admin/audit-logs", data.session.access_token);
-          if (mounted && res.success) setLogs(res.data.items || []);
-        } catch (e) {
-          console.error("Failed to load audit logs", e);
-        }
-      }
-      setLoading(false);
-    })();
-    return () => { mounted = false; };
-  }, []);
+  if (auditQuery.isLoading) {
+    return <PageLoadingSkeleton rows={3} />;
+  }
 
-  if (loading) return <div className="p-4">Loading...</div>;
-  if (!token) return <div className="p-4">Please sign in.</div>;
+  if (auditQuery.isError) {
+    return (
+      <div className="space-y-4">
+        <h1 className="text-2xl font-bold">{t("audit.logs")}</h1>
+        <ErrorBanner
+          message={auditQuery.error.message}
+          onRetry={() => auditQuery.refetch()}
+        />
+      </div>
+    );
+  }
+
+  const data = auditQuery.data?.data;
+  const logs = data?.items || [];
 
   return (
-    <div>
-      <h1 className="text-2xl font-bold mb-6">Audit Logs</h1>
-      <div className="overflow-x-auto">
-        <table className="w-full border-collapse">
-          <thead>
-            <tr className="border-b text-left text-sm font-semibold text-gray-600">
-              <th className="pb-3">Timestamp</th>
-              <th className="pb-3">Actor</th>
-              <th className="pb-3">Action</th>
-              <th className="pb-3">Entity</th>
-              <th className="pb-3">Outcome</th>
-            </tr>
-          </thead>
-          <tbody>
-            {logs.length === 0 ? (
-              <tr>
-                <td colSpan={5} className="p-4 text-center text-gray-500">
-                  No audit records found.
-                </td>
-              </tr>
-            ) : (
-              logs.map((log: any) => (
-                <tr key={log.id || Math.random()} className="border-b hover:bg-gray-50">
-                  <td className="p-3 text-sm font-mono">{log.created_at || "N/A"}</td>
-                  <td className="p-3">{log.actor_type}</td>
-                  <td className="p-3">{log.action}</td>
-                  <td className="p-3">{log.entity_type}</td>
-                  <td className="p-3">
-                    <span
-                      className={`px-2 py-1 rounded text-xs font-medium ${
-                        log.outcome === "SUCCESS" ? "bg-green-100 text-green-800" : "bg-red-100 text-red-800"
-                      }`}
-                    >
-                      {log.outcome}
-                    </span>
-                  </td>
-                </tr>
-              ))
-            )}
-          </tbody>
-        </table>
+    <div className="space-y-6">
+      <div>
+        <h1 className="text-2xl font-bold tracking-tight text-foreground">
+          {t("audit.logs")}
+        </h1>
+        <p className="text-sm text-muted-foreground">
+          Append-only system & AI execution audit trail.
+        </p>
       </div>
+
+      {data?.message && (
+        <StubNotice
+          title="Audit Logs Endpoint (Backend Stub)"
+          message={`${data.message} — /api/v1/admin/audit-logs currently returns an empty stub list.`}
+        />
+      )}
+
+      {logs.length === 0 ? (
+        <EmptyState
+          title="No audit records returned"
+          description="Audit rows will display here once /api/v1/admin/audit-logs queries the audit_logs table."
+        />
+      ) : (
+        <div className="card overflow-hidden">
+          <div tabIndex={0} role="region" aria-label="Audit logs table" className="overflow-x-auto">
+            <table className="w-full border-collapse text-left text-sm">
+              <thead className="border-b border-border bg-muted/60 text-xs font-semibold uppercase text-muted-foreground">
+                <tr>
+                  <th scope="col" className="px-4 py-3">Actor</th>
+                  <th scope="col" className="px-4 py-3">Action</th>
+                  <th scope="col" className="px-4 py-3">Entity</th>
+                  <th scope="col" className="px-4 py-3">Entity ID</th>
+                  <th scope="col" className="px-4 py-3">Reason</th>
+                  <th scope="col" className="px-4 py-3 text-right">Outcome</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border">
+                {logs.map((log) => (
+                  <tr key={log.id}>
+                    <td className="px-4 py-3">{log.actor_type || "SYSTEM"}</td>
+                    <td className="px-4 py-3">{log.action || "—"}</td>
+                    <td className="px-4 py-3">{log.entity_type || "—"}</td>
+                    <td className="px-4 py-3 font-mono text-xs">{log.entity_id || "—"}</td>
+                    <td className="px-4 py-3 text-muted-foreground">{log.reason || "—"}</td>
+                    <td className="px-4 py-3 text-right">
+                      {log.success !== false ? "Success" : "Denied"}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

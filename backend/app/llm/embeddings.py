@@ -8,7 +8,6 @@ tested without calling the Gemini API.
 from __future__ import annotations
 
 import hashlib
-from typing import Any
 
 from app.config.settings import get_settings
 
@@ -40,7 +39,7 @@ class EmbeddingModel:
                 config={"task_type": "RETRIEVAL_DOCUMENT"},
             )
             return result.embeddings[0].values
-        except Exception:
+        except (ImportError, OSError, RuntimeError, ValueError, TypeError, AttributeError):
             return self._mock_vector(text)
 
     def _mock_vector(self, text: str) -> list[float]:

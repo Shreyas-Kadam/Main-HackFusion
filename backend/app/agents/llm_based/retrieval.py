@@ -111,5 +111,5 @@ async def _run_retrieval(
         return {
             "retrieved_cases": [],
             "embedding_ref": None,
-            "warnings": [f"retrieval unavailable: {str(exc)}"],
+            "warnings": [f"retrieval unavailable: {exc!s}"],
         }

@@ -6,10 +6,11 @@ from fastapi import APIRouter
 
 api_router = APIRouter()
 
-from app.api.v1 import (  # noqa: E402
+from app.api.v1 import (
     admin,
     analytics,
     auth,
+    catalog,
     escalation,
     evidence,
     grievances,
@@ -38,6 +39,7 @@ api_router.include_router(recurrence.router, prefix="/recurrence", tags=["recurr
 api_router.include_router(silence.router, prefix="/silence", tags=["silence"])
 api_router.include_router(work_orders.router, prefix="/work-orders", tags=["work-orders"])
 api_router.include_router(admin.router, prefix="/admin", tags=["admin"])
+api_router.include_router(catalog.router, tags=["catalog"])
 api_router.include_router(analytics.router, prefix="/analytics", tags=["analytics"])
 api_router.include_router(incidents.router, prefix="/incidents", tags=["incidents"])
 api_router.include_router(officers.router, prefix="/officers", tags=["officers"])

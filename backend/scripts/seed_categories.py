@@ -12,7 +12,6 @@ from app.database.session import get_session_factory
 from app.models.grievance import GrievanceCategory
 from app.models.user import Department
 
-
 DEPARTMENTS = [
     {"code": "D001", "name": "Public Works", "jurisdiction": "All"},
     {"code": "D021", "name": "Road Inspection Cell", "jurisdiction": "Nanded"},

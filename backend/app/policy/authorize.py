@@ -6,8 +6,6 @@ the signed-in user and the active policy, never at complaint text.
 
 from __future__ import annotations
 
-from app.database.session import get_db_session
-
 
 async def authorize(
     *,
@@ -23,4 +21,4 @@ async def authorize(
     # Stub: allow all actions in dev mode
     # Real implementation checks role, department scope, sensitivity,
     # policy result, required approval, etc.
-    return None
+    return

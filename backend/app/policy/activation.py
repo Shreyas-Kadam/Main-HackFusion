@@ -11,8 +11,6 @@ Four configuration files are activated together, in one transaction:
 
 from __future__ import annotations
 
-from app.database.session import get_db_session
-
 
 async def parse_policy_files(files: dict[str, str]) -> dict:
     """Parse policy CSV file contents into structured data.

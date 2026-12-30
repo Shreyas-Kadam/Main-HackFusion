@@ -41,3 +41,6 @@ jobs:
 
       - name: Run Vitest unit tests
         run: npm run test -- --passWithNoTests
+
+      - name: Run Next.js production build
+        run: npm run build

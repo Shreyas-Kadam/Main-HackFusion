@@ -1,29 +1,46 @@
-/* OAuth callback route. */
+/* Supabase OAuth callback route using @supabase/ssr. */
 
-import { createClient } from "@/lib/supabase";
+import { createServerClient, type CookieOptions } from "@supabase/ssr";
 import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
 
 export async function GET(request: Request) {
   const requestUrl = new URL(request.url);
   const code = requestUrl.searchParams.get("code");
+  const next = requestUrl.searchParams.get("next") || "/";
 
-  if (code) {
+  if (
+    code &&
+    process.env.NEXT_PUBLIC_SUPABASE_URL &&
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY
+  ) {
     const cookieStore = await cookies();
-    const supabase = createClient(
-      process.env.NEXT_PUBLIC_SUPABASE_URL!,
-      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
+    const supabase = createServerClient(
+      process.env.NEXT_PUBLIC_SUPABASE_URL,
+      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY,
+      {
+        cookies: {
+          getAll() {
+            return cookieStore.getAll();
+          },
+          setAll(
+            cookiesToSet: { name: string; value: string; options: CookieOptions }[]
+          ) {
+            for (const { name, value, options } of cookiesToSet) {
+              cookieStore.set(name, value, options);
+            }
+          },
+        },
+      }
     );
-    await supabase.auth.exchangeCodeForSession(code);
-    const { data: { session } } = await supabase.auth.getSession();
-    if (session) {
-      cookieStore.set("sb-access-token", session.access_token, {
-        path: "/",
-        sameSite: "lax",
-        secure: false,
-      });
+
+    const { error } = await supabase.auth.exchangeCodeForSession(code);
+    if (error) {
+      return NextResponse.redirect(
+        `${requestUrl.origin}/auth/login?error=${encodeURIComponent(error.message)}`
+      );
     }
   }
 
-  return NextResponse.redirect(`${requestUrl.origin}/citizen/dashboard`);
+  return NextResponse.redirect(`${requestUrl.origin}${next}`);
 }

@@ -2,29 +2,30 @@
 
 from __future__ import annotations
 
+from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_current_profile, get_db, get_settings_dependency
+from app.api.deps import get_current_profile, get_db
 from app.core.clock import async_now
 from app.core.idempotency import idempotent
 from app.models.user import Profile
 from app.repositories.escalation import create_sla_escalation, list_sla_escalations
 from app.schemas.common import envelope
-from app.services.work_order import create_work_order_service
 
 router = APIRouter(tags=["escalation"])
 
 
 @router.post("/scan")
 async def trigger_sla_scan(
-    profile: Profile = Depends(get_current_profile),
-    db: AsyncSession = Depends(get_db),
+    profile: Annotated[Profile, Depends(get_current_profile)],
+    db: Annotated[AsyncSession, Depends(get_db)],
 ):
     """Trigger an SLA risk scan with demo-clock awareness (Extension 7)."""
     from sqlalchemy import select
+
     from app.models.grievance import Grievance
 
     now = await async_now()
@@ -41,14 +42,14 @@ async def trigger_sla_scan(
     for g in breached:
         # Each missed deadline counts once - use idempotency key
         idem_key = f"escalation:{g.id}:missed"
-        async def _escalate(grievance=g):
+        async def _escalate(grievance=g, key=idem_key):
             escalation = await create_sla_escalation(
                 db,
                 grievance_id=grievance.id,
                 escalation_level=1,
                 reason="SLA deadline missed",
                 triggered_by="SLA_SCAN",
-                idempotency_key=idem_key,
+                idempotency_key=key,
             )
             await db.flush()
             return {"escalation_id": str(escalation.id), "level": escalation.escalation_level}
@@ -73,8 +74,8 @@ async def trigger_sla_scan(
 @router.get("/{grievance_id}")
 async def get_escalations(
     grievance_id: str,
-    profile: Profile = Depends(get_current_profile),
-    db: AsyncSession = Depends(get_db),
+    profile: Annotated[Profile, Depends(get_current_profile)],
+    db: Annotated[AsyncSession, Depends(get_db)],
 ):
     """Get escalation history for a grievance."""
     escalations = await list_sla_escalations(db, grievance_id=UUID(grievance_id))
@@ -98,11 +99,12 @@ async def get_escalations(
 async def escalate_grievance(
     grievance_id: str,
     body: dict,
-    profile: Profile = Depends(get_current_profile),
-    db: AsyncSession = Depends(get_db),
+    profile: Annotated[Profile, Depends(get_current_profile)],
+    db: Annotated[AsyncSession, Depends(get_db)],
 ):
     """Manually escalate a grievance up the ladder (Extension 7)."""
     from sqlalchemy import select
+
     from app.models.grievance import Grievance
 
     result = await db.execute(select(Grievance).where(Grievance.id == grievance_id))

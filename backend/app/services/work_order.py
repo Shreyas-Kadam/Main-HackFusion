@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
+from datetime import UTC
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.clock import async_now
 from app.core.idempotency import idempotent
 from app.models.grievance import WorkOrder
 from app.repositories.work_order import create_work_order, get_work_order
@@ -62,8 +62,9 @@ async def mock_webhook_callback(
     In production this would be a signed webhook from the department system.
     For the demo, it's a mock endpoint that updates work order status.
     """
+    from datetime import datetime
+
     from sqlalchemy import select
-    from datetime import datetime, timezone
 
     result = await session.execute(
         select(WorkOrder).where(WorkOrder.id == work_order_id)
@@ -75,7 +76,7 @@ async def mock_webhook_callback(
     work_order.status = status
     work_order.mock_webhook_status = status
     work_order.external_reference = external_reference
-    work_order.completed_at = datetime.now(timezone.utc) if status == "COMPLETED" else None
+    work_order.completed_at = datetime.now(UTC) if status == "COMPLETED" else None
     if notes:
         work_order.payload = {**(work_order.payload or {}), "callback_notes": notes}
     session.add(work_order)

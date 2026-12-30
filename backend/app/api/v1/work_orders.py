@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_current_profile, get_db, get_settings_dependency
+from app.api.deps import get_current_profile, get_db
+from app.models.user import Profile
 from app.schemas.common import envelope
 from app.services.work_order import create_work_order_service, mock_webhook_callback
 
@@ -17,8 +19,8 @@ router = APIRouter(tags=["work-orders"])
 @router.post("")
 async def create_work_order(
     body: dict,
-    profile = Depends(get_current_profile),
-    db: AsyncSession = Depends(get_db),
+    profile: Annotated[Profile, Depends(get_current_profile)],
+    db: Annotated[AsyncSession, Depends(get_db)],
 ):
     """Create a work order for a grievance department."""
     grievance_id = body.get("grievance_id")
@@ -49,8 +51,8 @@ async def create_work_order(
 async def department_webhook_callback(
     work_order_id: UUID,
     body: dict,
-    profile = Depends(get_current_profile),
-    db: AsyncSession = Depends(get_db),
+    profile: Annotated[Profile, Depends(get_current_profile)],
+    db: Annotated[AsyncSession, Depends(get_db)],
 ):
     """Mock department webhook: department reports work completed."""
     status_value = body.get("status", "COMPLETED")

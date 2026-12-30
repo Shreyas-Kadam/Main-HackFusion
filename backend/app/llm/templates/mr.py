@@ -1,6 +1,5 @@
 """Clarification question templates in Marathi."""
 
-from app.llm.templates.en import TEMPLATES as _BASE
 
 TEMPLATES: dict[str, dict[str, str]] = {
     "category": {

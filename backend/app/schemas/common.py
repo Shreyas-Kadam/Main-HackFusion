@@ -2,15 +2,13 @@
 
 from __future__ import annotations
 
-from datetime import datetime
-from typing import Any, Generic, TypeVar
+from datetime import UTC, datetime
+from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field
-
-T = TypeVar("T")
+from pydantic import BaseModel, ConfigDict
 
 
-class CursorPage(BaseModel, Generic[T]):
+class CursorPage[T](BaseModel):
     """Cursor-paginated list response envelope."""
 
     model_config = ConfigDict(from_attributes=True)
@@ -29,7 +27,7 @@ class ErrorResponse(BaseModel):
     meta: dict[str, str]
 
 
-class SuccessResponse(BaseModel, Generic[T]):
+class SuccessResponse[T](BaseModel):
     """Standard success envelope."""
 
     success: bool = True
@@ -52,14 +50,14 @@ class HealthCheck(BaseModel):
 
 def envelope(data: Any = None, *, error: dict | None = None, request_id: str = "") -> dict:
     """Build the standard API response envelope."""
-    from datetime import datetime, timezone
+    from datetime import datetime
 
     return {
         "success": error is None,
         "data": data,
         "error": error,
         "meta": {
-            "request_id": request_id or f"req_{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S%f')}",
-            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "request_id": request_id or f"req_{datetime.now(UTC).strftime('%Y%m%d%H%M%S%f')}",
+            "timestamp": datetime.now(UTC).isoformat(),
         },
     }

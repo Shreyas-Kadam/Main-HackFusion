@@ -6,8 +6,6 @@ recurrence patterns.
 
 from __future__ import annotations
 
-from app.database.session import get_db_session
-
 
 async def record_repair_episode(
     *,

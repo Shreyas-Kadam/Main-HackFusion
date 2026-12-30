@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
+from datetime import UTC
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.clock import async_now
 from app.models.review import HumanReview
-from app.repositories.review import create_human_review, get_human_review
+from app.repositories.review import create_human_review
 from app.services.audit import write_audit
 
 
@@ -64,12 +64,12 @@ async def decide_review(
     if review is None:
         return None
 
-    from datetime import datetime, timezone
+    from datetime import datetime
 
     review.status = decision
     review.reviewer_profile_id = reviewer_id
     review.decision_notes = decision_notes
-    review.decided_at = datetime.now(timezone.utc)
+    review.decided_at = datetime.now(UTC)
     session.add(review)
     await session.flush()
 

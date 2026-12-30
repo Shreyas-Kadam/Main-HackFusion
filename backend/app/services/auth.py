@@ -2,17 +2,16 @@
 
 from __future__ import annotations
 
-from uuid import UUID, uuid4
+from datetime import UTC
+from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.config.settings import get_settings
 from app.models.user import Profile
 from app.repositories.user import (
     create_citizen_profile,
     get_citizen_profile,
     get_citizen_profile_by_phone,
-    get_profile_by_email,
     get_profile_by_id,
 )
 
@@ -62,7 +61,7 @@ async def claim_phone_number(
         raise ValueError("phone_number_already_claimed")
 
     citizen = await get_citizen_profile(session, profile_id)
-    from datetime import datetime, timezone
+    from datetime import datetime
 
     if citizen is None:
         await create_citizen_profile(
@@ -70,10 +69,10 @@ async def claim_phone_number(
             profile_id=profile_id,
             email=(await get_profile_by_id(session, profile_id)).email,
             phone_e164=phone_e164,
-            phone_verified_at=datetime.now(timezone.utc),
+            phone_verified_at=datetime.now(UTC),
         )
     else:
         citizen.phone_e164 = phone_e164
-        citizen.phone_verified_at = datetime.now(timezone.utc)
+        citizen.phone_verified_at = datetime.now(UTC)
         session.add(citizen)
     await session.flush()

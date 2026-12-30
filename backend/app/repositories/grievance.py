@@ -100,6 +100,31 @@ async def list_grievances_for_citizen(
     return rows, has_more
 
 
+async def list_grievances_for_department(
+    session: AsyncSession,
+    department_id: UUID,
+    *,
+    limit: int = 20,
+    cursor: str | None = None,
+) -> tuple[list[Grievance], bool]:
+    from sqlalchemy import desc
+
+    query = select(Grievance).where(Grievance.current_department_id == department_id)
+    query = query.order_by(desc(Grievance.submitted_at), desc(Grievance.id))
+    if cursor is not None:
+        from datetime import datetime
+
+        cursor_time = datetime.fromisoformat(cursor)
+        query = query.where(Grievance.submitted_at < cursor_time)
+    query = query.limit(limit + 1)
+    result = await session.execute(query)
+    rows = list(result.scalars().all())
+    has_more = len(rows) > limit
+    if has_more:
+        rows = rows[:limit]
+    return rows, has_more
+
+
 async def update_grievance_status(
     session: AsyncSession,
     grievance: Grievance,

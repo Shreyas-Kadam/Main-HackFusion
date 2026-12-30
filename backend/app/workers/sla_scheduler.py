@@ -13,6 +13,7 @@ async def run_sla_scan() -> dict:
     """
     async for session in get_db_session():
         from sqlalchemy import select
+
         from app.models.grievance import Grievance
 
         now = await async_now()

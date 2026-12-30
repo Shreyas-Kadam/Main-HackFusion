@@ -42,4 +42,3 @@ def end_span(
     latency_ms: int | None = None,
 ) -> None:
     """End a span and record its outcome."""
-    pass

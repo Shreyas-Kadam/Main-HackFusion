@@ -1,45 +1,159 @@
-/* Shared UI components for HackFusion frontend. */
+"use client";
+
+import { AlertCircle, Info, Sparkles } from "lucide-react";
 
 export function StatusBadge({ status }: { status: string }) {
-  const colors: Record<string, string> = {
-    SUBMITTED: "bg-yellow-100 text-yellow-800",
-    IN_REVIEW: "bg-blue-100 text-blue-800",
-    ASSIGNED: "bg-indigo-100 text-indigo-800",
-    IN_PROGRESS: "bg-purple-100 text-purple-800",
-    RESOLVED: "bg-green-100 text-green-800",
-    CLOSED: "bg-gray-100 text-gray-800",
-    REOPENED: "bg-red-100 text-red-800",
+  const styles: Record<string, string> = {
+    SUBMITTED: "bg-amber-100 text-amber-900 border-amber-200",
+    IN_REVIEW: "bg-blue-100 text-blue-900 border-blue-200",
+    ASSIGNED: "bg-indigo-100 text-indigo-900 border-indigo-200",
+    IN_PROGRESS: "bg-violet-100 text-violet-900 border-violet-200",
+    RESOLVED: "bg-emerald-100 text-emerald-900 border-emerald-200",
+    CLOSED: "bg-slate-200 text-slate-800 border-slate-300",
+    REOPENED: "bg-red-100 text-red-900 border-red-200",
   };
   return (
-    <span className={`px-2 py-1 rounded text-xs font-medium ${colors[status] || "bg-gray-100 text-gray-800"}`}>
+    <span
+      className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-semibold ${
+        styles[status] || "bg-slate-100 text-slate-800 border-slate-200"
+      }`}
+    >
       {status}
     </span>
   );
 }
 
 export function PriorityBadge({ priority }: { priority: string }) {
-  const colors: Record<string, string> = {
-    CRITICAL: "bg-red-100 text-red-800",
-    HIGH: "bg-orange-100 text-orange-800",
-    MEDIUM: "bg-yellow-100 text-yellow-800",
-    LOW: "bg-green-100 text-green-800",
+  const styles: Record<string, string> = {
+    CRITICAL: "bg-red-100 text-red-900 border-red-200",
+    HIGH: "bg-orange-100 text-orange-900 border-orange-200",
+    MEDIUM: "bg-amber-100 text-amber-900 border-amber-200",
+    LOW: "bg-emerald-100 text-emerald-900 border-emerald-200",
   };
   return (
-    <span className={`px-2 py-1 rounded text-xs font-medium ${colors[priority] || "bg-gray-100 text-gray-800"}`}>
+    <span
+      className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-semibold ${
+        styles[priority] || "bg-slate-100 text-slate-800 border-slate-200"
+      }`}
+    >
       {priority}
     </span>
   );
 }
 
 export function SlaRiskBadge({ risk }: { risk: string }) {
-  const colors: Record<string, string> = {
-    BREACHED: "bg-red-100 text-red-800",
-    AT_RISK: "bg-orange-100 text-orange-800",
-    LOW: "bg-green-100 text-green-800",
+  const styles: Record<string, string> = {
+    BREACHED: "bg-red-100 text-red-900 border-red-200",
+    AT_RISK: "bg-orange-100 text-orange-900 border-orange-200",
+    LOW: "bg-emerald-100 text-emerald-900 border-emerald-200",
   };
   return (
-    <span className={`px-2 py-1 rounded text-xs font-medium ${colors[risk] || "bg-gray-100 text-gray-800"}`}>
+    <span
+      className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-semibold ${
+        styles[risk] || "bg-slate-100 text-slate-800 border-slate-200"
+      }`}
+    >
       {risk}
     </span>
+  );
+}
+
+export function PageLoadingSkeleton({ rows = 4 }: { rows?: number }) {
+  return (
+    <div className="space-y-4" aria-busy="true" aria-label="Loading content">
+      <div className="h-8 w-56 animate-pulse rounded bg-secondary" />
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        {Array.from({ length: 4 }).map((_, i) => (
+          <div key={i} className="h-24 animate-pulse rounded-xl border border-border bg-card" />
+        ))}
+      </div>
+      <div className="space-y-3">
+        {Array.from({ length: rows }).map((_, i) => (
+          <div key={i} className="h-16 animate-pulse rounded-xl border border-border bg-card" />
+        ))}
+      </div>
+    </div>
+  );
+}
+
+export function ErrorBanner({
+  message,
+  onRetry,
+}: {
+  message: string;
+  onRetry?: () => void;
+}) {
+  return (
+    <div
+      role="alert"
+      className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-900"
+    >
+      <div className="flex items-center gap-2.5">
+        <AlertCircle className="h-4 w-4 shrink-0 text-red-700" aria-hidden="true" />
+        <span>{message}</span>
+      </div>
+      {onRetry && (
+        <button
+          type="button"
+          onClick={onRetry}
+          className="rounded-md border border-red-300 bg-white px-3 py-1.5 text-xs font-medium text-red-900 hover:bg-red-100"
+        >
+          Retry
+        </button>
+      )}
+    </div>
+  );
+}
+
+export function StubNotice({
+  title = "Backend Stub Endpoint",
+  message,
+}: {
+  title?: string;
+  message: string;
+}) {
+  return (
+    <div className="flex items-start gap-3 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-950">
+      <Info className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" aria-hidden="true" />
+      <div>
+        <p className="font-semibold">{title}</p>
+        <p className="mt-0.5 text-amber-900">{message}</p>
+      </div>
+    </div>
+  );
+}
+
+export function AiSuggestionBanner({ text }: { text: string }) {
+  return (
+    <div className="rounded-xl border border-blue-200 bg-blue-50 p-4 text-sm text-blue-950">
+      <div className="flex items-center gap-2 font-semibold text-blue-900">
+        <Sparkles className="h-4 w-4 text-blue-700" aria-hidden="true" />
+        <span>AI Suggestion (Non-Authoritative)</span>
+      </div>
+      <p className="mt-1.5 whitespace-pre-line text-blue-900">{text}</p>
+      <p className="mt-2 text-xs text-blue-700">
+        Generated by AI for review only. Official routing and SLA rules come from the Category Master.
+      </p>
+    </div>
+  );
+}
+
+export function EmptyState({
+  title,
+  description,
+  action,
+}: {
+  title: string;
+  description?: string;
+  action?: React.ReactNode;
+}) {
+  return (
+    <div className="card p-8 text-center">
+      <h2 className="text-base font-semibold text-foreground">{title}</h2>
+      {description && (
+        <p className="mt-1 text-sm text-muted-foreground">{description}</p>
+      )}
+      {action && <div className="mt-4">{action}</div>}
+    </div>
   );
 }

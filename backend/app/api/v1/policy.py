@@ -2,13 +2,19 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from typing import Annotated
+
+from fastapi import APIRouter, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_current_profile, get_db, get_settings_dependency
+from app.api.deps import get_current_profile, get_db
 from app.core.idempotency import idempotent
 from app.models.user import Profile
-from app.policy.activation import parse_policy_files, validate_policy_update, activate_policy_update
+from app.policy.activation import (
+    activate_policy_update,
+    parse_policy_files,
+    validate_policy_update,
+)
 from app.schemas.common import envelope
 
 router = APIRouter(tags=["policy"])
@@ -16,12 +22,13 @@ router = APIRouter(tags=["policy"])
 
 @router.get("/versions")
 async def list_policy_versions(
-    profile: Profile = Depends(get_current_profile),
-    db: AsyncSession = Depends(get_db),
+    profile: Annotated[Profile, Depends(get_current_profile)],
+    db: Annotated[AsyncSession, Depends(get_db)],
 ):
     """List policy version history."""
     from sqlalchemy import desc, select
-    from app.models.policy import PolicyVersion
+
+    from app.models.grievance import PolicyVersion
 
     result = await db.execute(
         select(PolicyVersion).order_by(desc(PolicyVersion.created_at))
@@ -45,8 +52,8 @@ async def list_policy_versions(
 @router.post("/validate")
 async def validate_policy(
     body: dict,
-    profile: Profile = Depends(get_current_profile),
-    db: AsyncSession = Depends(get_db),
+    profile: Annotated[Profile, Depends(get_current_profile)],
+    db: Annotated[AsyncSession, Depends(get_db)],
 ):
     """Validate a policy update without applying it."""
     files = body.get("files", {})
@@ -63,8 +70,8 @@ async def validate_policy(
 @router.post("/activate")
 async def activate_policy(
     body: dict,
-    profile: Profile = Depends(get_current_profile),
-    db: AsyncSession = Depends(get_db),
+    profile: Annotated[Profile, Depends(get_current_profile)],
+    db: Annotated[AsyncSession, Depends(get_db)],
 ):
     """Validate and activate a policy update (Extension 1)."""
     files = body.get("files", {})

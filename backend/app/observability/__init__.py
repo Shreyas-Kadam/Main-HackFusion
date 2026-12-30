@@ -6,10 +6,10 @@ from app.observability.tracing import end_span, start_span, start_trace
 
 __all__ = [
     "LangfuseClient",
+    "end_span",
     "get_langfuse",
     "mask_dict",
     "mask_text",
-    "start_trace",
     "start_span",
-    "end_span",
+    "start_trace",
 ]

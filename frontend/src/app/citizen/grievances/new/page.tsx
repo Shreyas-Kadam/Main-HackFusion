@@ -1,202 +1,566 @@
 "use client";
 
-import { useState, useEffect } from "react";
-import { supabase } from "@/lib/supabase";
-import {
-  createIntakeSession,
-  sendIntakeMessage,
-  confirmIntakeSession,
-} from "@/lib/api-client";
 import Link from "next/link";
+import { useEffect, useId, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { AlertTriangle, CheckCircle2, Mic, MicOff, Upload, WifiOff } from "lucide-react";
+import { useAuth } from "@/components/auth-provider";
+import { useCategories } from "@/hooks";
+import {
+  apiConfirmIntake,
+  apiCreateIntakeSession,
+  apiSendIntakeMessage,
+  apiTranscribe,
+  ApiError,
+} from "@/lib/api-client";
+import { enqueueGrievanceSubmission } from "@/lib/offline-queue";
+import { type Lang, useLang } from "@/lib/i18n";
+import { AiSuggestionBanner } from "@/components/shared";
+import { Button } from "@/components/ui/button";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardFooter,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import { Input, Label, Textarea } from "@/components/ui/input";
+import { toaster } from "@/components/ui/sonner";
+import type { IntakeExtraction } from "@/types";
 
 type Step = "intake" | "confirm" | "success";
 
+interface EditedDraft {
+  category_id: string;
+  taluka: string;
+  locality: string;
+  original_text: string;
+}
+
 export default function NewGrievancePage() {
+  const { token } = useAuth();
+  const { lang: appLang, t } = useLang();
+  const queryClient = useQueryClient();
+  const categoriesQuery = useCategories(token);
+  const categories = categoriesQuery.data?.data?.items || [];
+
   const [step, setStep] = useState<Step>("intake");
   const [text, setText] = useState("");
-  const [language, setLanguage] = useState("en");
-  const [extracted, setExtracted] = useState<any>(null);
+  const [language, setLanguage] = useState<Lang>(appLang);
   const [sessionId, setSessionId] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [token, setToken] = useState<string | null>(null);
+  const [extracted, setExtracted] = useState<IntakeExtraction | null>(null);
+  const [edited, setEdited] = useState<EditedDraft>({
+    category_id: "",
+    taluka: "",
+    locality: "",
+    original_text: "",
+  });
+  const [idempotencyKey] = useState<string>(
+    () => `intake-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+  );
+  const [submitting, setSubmitting] = useState(false);
+  const [transcribing, setTranscribing] = useState(false);
+  const [recording, setRecording] = useState(false);
+  const [transcriptNotice, setTranscriptNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [trackingNo, setTrackingNo] = useState<string | null>(null);
+  const [createdId, setCreatedId] = useState<string | null>(null);
+  const [queuedOffline, setQueuedOffline] = useState(false);
+
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
+
+  const langId = useId();
+  const textId = useId();
+  const catId = useId();
+  const talukaId = useId();
+  const localityId = useId();
+  const confirmTextId = useId();
 
   useEffect(() => {
-    let mounted = true;
+    if (!token || sessionId) return;
+    let active = true;
     (async () => {
-      const { data } = await supabase.auth.getSession();
-      if (data?.session && mounted) {
-        setToken(data.session.access_token);
+      try {
+        const res = await apiCreateIntakeSession(token, language);
+        if (active && res.success && res.data?.session_id) {
+          setSessionId(res.data.session_id);
+        }
+      } catch (err) {
+        if (active) {
+          setError(err instanceof Error ? err.message : t("network.error"));
+        }
       }
     })();
     return () => {
-      mounted = false;
+      active = false;
     };
-  }, []);
+  }, [token, sessionId, language, t]);
 
-  const handleCreateSession = async () => {
-    if (!token) return;
-    setLoading(true);
+  const ensureSession = async (): Promise<string | null> => {
+    if (sessionId) return sessionId;
+    if (!token) return null;
+    const res = await apiCreateIntakeSession(token, language);
+    if (res.success && res.data?.session_id) {
+      setSessionId(res.data.session_id);
+      return res.data.session_id;
+    }
+    return null;
+  };
+
+  const handleSendMessage = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!token || !text.trim()) return;
+    setSubmitting(true);
     setError(null);
+
+    if (typeof navigator !== "undefined" && !navigator.onLine) {
+      setExtracted({
+        language,
+        category_id: "",
+        location: {},
+        missing_fields: [],
+      });
+      setEdited({
+        category_id: "",
+        taluka: "",
+        locality: "",
+        original_text: text.trim(),
+      });
+      setStep("confirm");
+      setSubmitting(false);
+      return;
+    }
+
     try {
-      const res = await createIntakeSession(token);
+      const sid = await ensureSession();
+      if (!sid) throw new Error("Unable to initialize intake session");
+      const res = await apiSendIntakeMessage(token, sid, text.trim(), language);
       if (res.success) {
-        setSessionId(res.data.session_id);
+        const ext = res.data || {};
+        setExtracted(ext);
+        setEdited({
+          category_id: ext.category_id || "",
+          taluka: ext.location?.taluka || "",
+          locality: ext.location?.locality || "",
+          original_text: text.trim(),
+        });
+        setStep("confirm");
       } else {
-        setError("Failed to create intake session");
+        setError(res.error?.message || t("error"));
       }
-    } catch (e: any) {
-      setError(e.message);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 0) {
+        setExtracted({ language, category_id: "", location: {} });
+        setEdited({
+          category_id: "",
+          taluka: "",
+          locality: "",
+          original_text: text.trim(),
+        });
+        setStep("confirm");
+      } else {
+        setError(err instanceof Error ? err.message : t("network.error"));
+      }
     } finally {
-      setLoading(false);
+      setSubmitting(false);
     }
   };
 
-  const handleSendMessage = async () => {
-    if (!sessionId || !token) return;
-    setLoading(true);
+  const processAudioFile = async (file: File) => {
+    if (!token) return;
+    setTranscribing(true);
+    setError(null);
+    setTranscriptNotice(null);
+    try {
+      const res = await apiTranscribe(token, file);
+      const data = res.data;
+      if (data.transcript && data.transcript.trim()) {
+        setText(data.transcript);
+        if (data.detected_language === "hi" || data.detected_language === "mr" || data.detected_language === "en") {
+          setLanguage(data.detected_language);
+        }
+        toaster.success("Audio transcribed — please review before submitting.");
+      } else {
+        setTranscriptNotice(
+          data.message ||
+            "Voice transcription endpoint is currently in demo/stub mode. Please type or edit your complaint text directly."
+        );
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("network.error"));
+    } finally {
+      setTranscribing(false);
+    }
+  };
+
+  const startRecording = async () => {
     setError(null);
     try {
-      const res = await sendIntakeMessage(token, sessionId, text, language);
-      if (res.success) {
-        setExtracted(res.data);
-        setStep("confirm");
-      } else {
-        setError("Failed to process message");
-      }
-    } catch (e: any) {
-      setError(e.message);
-    } finally {
-      setLoading(false);
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      streamRef.current = stream;
+      const rec = new MediaRecorder(stream);
+      mediaRecorderRef.current = rec;
+      audioChunksRef.current = [];
+      rec.ondataavailable = (ev) => {
+        if (ev.data.size > 0) audioChunksRef.current.push(ev.data);
+      };
+      rec.onstop = async () => {
+        const blob = new Blob(audioChunksRef.current, { type: "audio/webm" });
+        const file = new File([blob], "recording.webm", { type: "audio/webm" });
+        setRecording(false);
+        await processAudioFile(file);
+      };
+      rec.start();
+      setRecording(true);
+    } catch (err) {
+      setError(
+        `Microphone unavailable: ${err instanceof Error ? err.message : "permission denied"}`
+      );
+    }
+  };
+
+  const stopRecording = () => {
+    if (mediaRecorderRef.current && recording) {
+      mediaRecorderRef.current.stop();
+      streamRef.current?.getTracks().forEach((tr) => tr.stop());
+      streamRef.current = null;
     }
   };
 
   const handleConfirm = async () => {
-    if (!sessionId || !token) return;
-    setLoading(true);
+    if (!token) return;
+    setSubmitting(true);
     setError(null);
+
+    const offlinePayload = {
+      idempotency_key: idempotencyKey,
+      category_id: edited.category_id || undefined,
+      original_text: edited.original_text || text.trim(),
+      original_language: language,
+      taluka: edited.taluka || undefined,
+      locality: edited.locality || undefined,
+    };
+
+    const queueOffline = async () => {
+      await enqueueGrievanceSubmission(offlinePayload);
+      setQueuedOffline(true);
+      setStep("success");
+      toaster.info("Saved offline — will auto-submit when connection returns.");
+    };
+
+    if (typeof navigator !== "undefined" && !navigator.onLine) {
+      await queueOffline();
+      setSubmitting(false);
+      return;
+    }
+
     try {
-      const key = `intake-${Date.now()}`;
-      const res = await confirmIntakeSession(token, sessionId, key);
-      if (res.success) {
+      const sid = await ensureSession();
+      if (!sid) throw new Error("Missing intake session");
+      const res = await apiConfirmIntake(token, sid, {
+        idempotency_key: idempotencyKey,
+        category_id: edited.category_id || undefined,
+        taluka: edited.taluka || undefined,
+        locality: edited.locality || undefined,
+        original_text: edited.original_text || text.trim(),
+      });
+      if (res.success && res.data?.tracking_no) {
         setTrackingNo(res.data.tracking_no);
+        setCreatedId(res.data.id || null);
         setStep("success");
+        queryClient.invalidateQueries({ queryKey: ["grievances"] });
+        toaster.success("Grievance submitted");
       } else {
-        setError("Failed to confirm submission");
+        setError(res.error?.message || t("error"));
       }
-    } catch (e: any) {
-      setError(e.message);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 0) {
+        await queueOffline();
+      } else {
+        setError(err instanceof Error ? err.message : t("network.error"));
+      }
     } finally {
-      setLoading(false);
+      setSubmitting(false);
     }
   };
 
   return (
-    <div className="max-w-2xl mx-auto p-4">
+    <div className="mx-auto max-w-2xl space-y-6">
+      <div>
+        <h1 className="text-2xl font-bold tracking-tight text-foreground">
+          {t("new.grievance")}
+        </h1>
+        <p className="text-sm text-muted-foreground">
+          Step {step === "intake" ? "1 of 3" : step === "confirm" ? "2 of 3" : "3 of 3"} —{" "}
+          {step === "intake"
+            ? "Describe your issue"
+            : step === "confirm"
+            ? "Review and confirm extracted fields"
+            : "Submission recorded"}
+        </p>
+      </div>
+
       {step === "intake" && (
-        <div>
-          <h1 className="text-2xl font-bold mb-4">New Grievance</h1>
-          <p className="text-gray-600 mb-6">
-            Describe your complaint in English, Hindi, or Marathi. You can also use voice input.
-          </p>
-          <select
-            value={language}
-            onChange={(e) => setLanguage(e.target.value)}
-            className="p-2 border rounded mb-4 w-48"
-          >
-            <option value="en">English</option>
-            <option value="hi">हिंदी (Hindi)</option>
-            <option value="mr">मराठी (Marathi)</option>
-          </select>
-          <textarea
-            value={text}
-            onChange={(e) => setText(e.target.value)}
-            placeholder="Describe your complaint..."
-            className="w-full p-2 border rounded mb-4 h-48"
-            rows={6}
-          />
-          {error && <div className="text-red-500 mb-4">{error}</div>}
-          <button
-            onClick={handleCreateSession}
-            disabled={loading || !sessionId}
-            className="py-3 bg-blue-600 text-white rounded w-full disabled:opacity-50"
-          >
-            {loading ? "Starting..." : "Start Intake"}
-          </button>
-          {sessionId && !loading && (
-            <button
-              onClick={handleSendMessage}
-              disabled={loading || !text.trim()}
-              className="py-3 bg-green-600 text-white rounded w-full mt-2 disabled:opacity-50"
-            >
-              {loading ? "Processing..." : "Extract Complaint Details"}
-            </button>
-          )}
-        </div>
+        <Card>
+          <form onSubmit={handleSendMessage}>
+            <CardHeader>
+              <CardTitle>{t("describe")}</CardTitle>
+              <CardDescription>
+                Write in English, Hindi, or Marathi, or attach audio. No final grievance is created until you confirm in Step 2.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <div>
+                <Label htmlFor={langId}>{t("language")}</Label>
+                <select
+                  id={langId}
+                  value={language}
+                  onChange={(e) => setLanguage(e.target.value as Lang)}
+                  className="select max-w-xs"
+                >
+                  <option value="en">{t("english")}</option>
+                  <option value="hi">{t("hindi")}</option>
+                  <option value="mr">{t("marathi")}</option>
+                </select>
+              </div>
+
+              <div>
+                <Label htmlFor={textId}>{t("describe")}</Label>
+                <Textarea
+                  id={textId}
+                  value={text}
+                  onChange={(e) => setText(e.target.value)}
+                  placeholder="Describe the location, problem, and urgency in English, Hindi, or Marathi..."
+                  rows={6}
+                  required
+                />
+              </div>
+
+              <div className="rounded-lg border border-border bg-muted/50 p-3 space-y-2">
+                <p className="text-xs font-medium text-foreground">
+                  Voice Input (Audio is sent to Whisper transcription; review and edit before confirming)
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    type="button"
+                    variant={recording ? "destructive" : "outline"}
+                    size="sm"
+                    disabled={transcribing}
+                    onClick={recording ? stopRecording : startRecording}
+                  >
+                    {recording ? (
+                      <>
+                        <MicOff className="h-4 w-4" aria-hidden="true" />
+                        Stop Recording
+                      </>
+                    ) : (
+                      <>
+                        <Mic className="h-4 w-4" aria-hidden="true" />
+                        Record Voice
+                      </>
+                    )}
+                  </Button>
+                  <label className="inline-flex min-h-9 cursor-pointer items-center gap-2 rounded-md border border-border bg-card px-3 text-xs font-medium text-foreground hover:bg-muted">
+                    <Upload className="h-4 w-4" aria-hidden="true" />
+                    <span>{transcribing ? "Transcribing..." : "Upload Audio"}</span>
+                    <input
+                      type="file"
+                      accept="audio/*"
+                      className="sr-only"
+                      disabled={transcribing}
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        if (f) processAudioFile(f);
+                      }}
+                    />
+                  </label>
+                </div>
+                {transcriptNotice && (
+                  <p className="text-xs text-amber-800">{transcriptNotice}</p>
+                )}
+              </div>
+
+              {error && (
+                <div role="alert" className="rounded-md border border-red-200 bg-red-50 p-3 text-xs text-red-900">
+                  {error}
+                </div>
+              )}
+            </CardContent>
+            <CardFooter className="justify-between gap-3">
+              <Link href="/citizen/grievances">
+                <Button type="button" variant="outline">
+                  {t("cancel")}
+                </Button>
+              </Link>
+              <Button
+                type="submit"
+                disabled={submitting || !text.trim()}
+              >
+                {submitting ? t("loading") : t("submit")}
+              </Button>
+            </CardFooter>
+          </form>
+        </Card>
       )}
+
       {step === "confirm" && extracted && (
-        <div>
-          <h1 className="text-2xl font-bold mb-4">Confirm Your Grievance</h1>
-          <p className="text-gray-600 mb-6">Review the extracted details before submitting.</p>
-          <div className="bg-gray-50 p-4 rounded mb-6">
-            <h3 className="font-semibold mb-2">Extracted Details</h3>
-            <p><strong>Category:</strong> {extracted.category_id || "Not detected"}</p>
-            <p><strong>Summary:</strong> {extracted.summary || text.substring(0, 100)}</p>
-            <p><strong>Sensitivity:</strong> {extracted.sensitive ? "Yes" : "No"}</p>
-            <p><strong>Sentiment:</strong> {extracted.sentiment || "Neutral"}</p>
-            {extracted.location && (
-              <p>
-                <strong>Location:</strong> {extracted.location.taluka || ""}, {extracted.location.locality || ""}
-              </p>
+        <Card>
+          <CardHeader>
+            <CardTitle>Confirm Your Grievance</CardTitle>
+            <CardDescription>
+              Review and edit the AI-extracted fields before creating your official grievance.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            {extracted.summary && <AiSuggestionBanner text={extracted.summary} />}
+
+            {(extracted.sensitive || extracted.sensitivity_signal) && (
+              <div className="flex items-start gap-2.5 rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" aria-hidden="true" />
+                <span>
+                  This complaint was flagged as potentially sensitive. It will route directly to authorised human review and will never be auto-closed.
+                </span>
+              </div>
             )}
+
             {extracted.missing_fields && extracted.missing_fields.length > 0 && (
-              <div className="mt-2 p-2 bg-yellow-50 rounded border border-yellow-200">
-                <p className="text-sm text-yellow-800 font-medium">Missing information:</p>
-                <ul className="text-sm text-yellow-700 ml-4">
-                  {extracted.missing_fields.map((f: string, i: number) => (
+              <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-950">
+                <p className="font-semibold">Suggested clarifications:</p>
+                <ul className="mt-1 list-disc space-y-1 pl-4">
+                  {extracted.missing_fields.map((f, i) => (
                     <li key={i}>{f}</li>
                   ))}
                 </ul>
               </div>
             )}
-          </div>
-          {error && <div className="text-red-500 mb-4">{error}</div>}
-          <button
-            onClick={handleConfirm}
-            disabled={loading}
-            className="py-3 bg-green-600 text-white rounded w-full disabled:opacity-50"
-          >
-            {loading ? "Submitting..." : "Confirm & Submit Grievance"}
-          </button>
-          <button
-            onClick={() => setStep("intake")}
-            className="py-3 bg-gray-200 text-gray-700 rounded w-full mt-2"
-          >
-            Edit
-          </button>
-        </div>
+
+            <div>
+              <Label htmlFor={catId}>{t("category")}</Label>
+              <select
+                id={catId}
+                value={edited.category_id}
+                onChange={(e) => setEdited({ ...edited, category_id: e.target.value })}
+                className="select"
+              >
+                <option value="">Auto-route / Unspecified</option>
+                {categories.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.id} — {c.name} ({c.sla_days}d SLA)
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div>
+                <Label htmlFor={talukaId}>{t("taluka")}</Label>
+                <Input
+                  id={talukaId}
+                  value={edited.taluka}
+                  onChange={(e) => setEdited({ ...edited, taluka: e.target.value })}
+                  placeholder="e.g. Nanded"
+                />
+              </div>
+              <div>
+                <Label htmlFor={localityId}>{t("locality")}</Label>
+                <Input
+                  id={localityId}
+                  value={edited.locality}
+                  onChange={(e) => setEdited({ ...edited, locality: e.target.value })}
+                  placeholder="e.g. Shivaji Chowk"
+                />
+              </div>
+            </div>
+
+            <div>
+              <Label htmlFor={confirmTextId}>{t("describe")}</Label>
+              <Textarea
+                id={confirmTextId}
+                value={edited.original_text}
+                onChange={(e) => setEdited({ ...edited, original_text: e.target.value })}
+                rows={4}
+              />
+            </div>
+
+            {error && (
+              <div role="alert" className="rounded-md border border-red-200 bg-red-50 p-3 text-xs text-red-900">
+                {error}
+              </div>
+            )}
+          </CardContent>
+          <CardFooter className="justify-between gap-3">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setStep("intake")}
+              disabled={submitting}
+            >
+              {t("edit")}
+            </Button>
+            <Button
+              type="button"
+              onClick={handleConfirm}
+              disabled={submitting || !edited.original_text.trim()}
+            >
+              {submitting ? t("loading") : "Confirm"}
+            </Button>
+          </CardFooter>
+        </Card>
       )}
-      {step === "success" && trackingNo && (
-        <div className="text-center py-10">
-          <div className="bg-green-100 p-6 rounded-lg inline-block">
-            <span className="text-green-600 text-4xl">✓</span>
-          </div>
-          <h1 className="text-2xl font-bold mt-4">Grievance Submitted</h1>
-          <p className="text-gray-600 mt-2">Your tracking number is:</p>
-          <div className="bg-gray-100 p-3 rounded mt-2 font-mono font-bold text-lg">
-            {trackingNo}
-          </div>
-          <p className="text-sm text-gray-500 mt-4">
-            Save this tracking number to check your grievance status.
-          </p>
-          <Link
-            href="/citizen/grievances"
-            className="text-blue-600 underline mt-4 inline-block"
-          >
-            View My Grievances
-          </Link>
-        </div>
+
+      {step === "success" && (
+        <Card className="text-center">
+          <CardContent className="py-10 space-y-4">
+            {queuedOffline ? (
+              <>
+                <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-amber-100 text-amber-800">
+                  <WifiOff className="h-7 w-7" aria-hidden="true" />
+                </div>
+                <h2 className="text-xl font-bold text-foreground">
+                  Queued for Submission
+                </h2>
+                <p className="mx-auto max-w-md text-sm text-muted-foreground">
+                  You are currently offline. Your grievance has been saved securely in IndexedDB with idempotency key{" "}
+                  <code className="rounded bg-muted px-1 py-0.5 font-mono text-xs">
+                    {idempotencyKey}
+                  </code>{" "}
+                  and will submit automatically when connectivity returns.
+                </p>
+              </>
+            ) : (
+              <>
+                <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-emerald-100 text-emerald-800">
+                  <CheckCircle2 className="h-8 w-8" aria-hidden="true" />
+                </div>
+                <h2 className="text-xl font-bold text-foreground">
+                  {t("tracking.number")}
+                </h2>
+                <p className="text-sm text-muted-foreground">
+                  Save this tracking number to follow your grievance status and timeline.
+                </p>
+                <div className="mx-auto inline-block rounded-lg border border-border bg-muted px-5 py-3 font-mono text-lg font-bold text-primary">
+                  {trackingNo}
+                </div>
+              </>
+            )}
+
+            <div className="flex flex-wrap justify-center gap-3 pt-4">
+              {createdId && (
+                <Link href={`/citizen/grievances/${createdId}`}>
+                  <Button>View Grievance Details</Button>
+                </Link>
+              )}
+              <Link href="/citizen/grievances">
+                <Button variant={createdId ? "outline" : "default"}>
+                  {t("my.grievances")}
+                </Button>
+              </Link>
+            </div>
+          </CardContent>
+        </Card>
       )}
     </div>
   );

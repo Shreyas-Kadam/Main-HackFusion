@@ -2,24 +2,23 @@
 
 from __future__ import annotations
 
+from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_db, get_settings_dependency, get_current_profile
-from app.graph.runner import run_grievance_workflow
+from app.api.deps import get_current_profile, get_db, get_settings_dependency
+from app.config.settings import Settings
 from app.models.grievance import Grievance
 from app.models.user import Profile
 from app.repositories.grievance import (
-    create_grievance,
     get_grievance_by_id,
-    get_grievance_by_idempotency_key,
-    get_grievance_by_tracking_no,
     list_grievances_for_citizen,
+    list_grievances_for_department,
     update_grievance_status,
 )
-from app.repositories.user import get_citizen_profile
+from app.repositories.user import get_citizen_profile, get_officer_profile
 from app.schemas.common import envelope
 from app.schemas.grievance import (
     AssignmentRequest,
@@ -35,30 +34,16 @@ router = APIRouter(tags=["grievances"])
 
 
 @router.post("", status_code=status.HTTP_201_CREATED)
-async def create_grievance(
+async def create_grievance_route(
     payload: GrievanceCreate,
-    profile: Profile = Depends(get_current_profile),
-    db: AsyncSession = Depends(get_db),
-    _settings=Depends(get_settings_dependency),
+    profile: Annotated[Profile, Depends(get_current_profile)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _settings: Annotated[Settings, Depends(get_settings_dependency)],
 ):
     """Submit a confirmed grievance with idempotency key.
 
-    Runs the full LangGraph workflow: prescreen → intake → policy → RAG →
-    duplicate → SLA → policy gate → action/human review → audit/notify.
+    Runs the full LangGraph workflow via the shared submission service.
     """
-    # Idempotency: check if this key was already used
-    existing = await get_grievance_by_idempotency_key(db, payload.idempotency_key)
-    if existing is not None:
-        return envelope(
-            data={
-                "id": str(existing.id),
-                "tracking_no": existing.tracking_no,
-                "status": existing.status,
-                "message": "duplicate submission — returned existing grievance",
-            },
-        )
-
-    # Resolve citizen profile
     citizen = await get_citizen_profile(db, profile.id)
     if citizen is None:
         raise HTTPException(
@@ -66,102 +51,11 @@ async def create_grievance(
             detail="citizen_profile_not_found",
         )
 
-    # Create the grievance record first (PENDING workflow)
-    from app.core.clock import async_now
-
-    now = await async_now()
-    tracking_no = f"HF-{now.strftime('%Y%m%d')}-{uuid.uuid4().hex[:8].upper()}"
-
-    grievance = await create_grievance(
+    grievance = await svc_submit_grievance(
         db,
-        tracking_no=tracking_no,
         citizen_id=citizen.id,
-        category_id=payload.category_id,
-        original_text=payload.original_text,
-        normalized_text_en=None,
-        original_language=payload.original_language,
-        taluka=payload.taluka,
-        locality=payload.locality,
-        idempotency_key=payload.idempotency_key,
-        sensitive=False,
-        identity_hiding=False,
+        payload=payload,
     )
-    await db.commit()
-
-    # Run the graph workflow
-    graph_input: dict = {
-        "grievance_id": str(grievance.id),
-        "citizen_id": str(citizen.id),
-        "original_text": payload.original_text,
-        "original_language": payload.original_language or "en",
-        "normalized_text_en": "",
-        "category_id": payload.category_id,
-        "location": {"taluka": payload.taluka, "locality": payload.locality},
-        "sensitive": False,
-        "keyword_sensitive": False,
-        "model_sensitive_signal": False,
-        "llm_calls_used": 0,
-        "identity_hiding": False,
-        "policy_route": "",
-        "embedding_ref": None,
-        "retrieved_cases": [],
-        "duplicate_candidates": [],
-        "priority_result": {},
-        "sla_result": {},
-        "human_review_id": None,
-        "action_results": [],
-        "warnings": [],
-        "trace_id": None,
-        "policy_version": "V1",
-        "missing_answers": [],
-        "injection_flags": [],
-        "sentiment": None,
-        "ai_summary": None,
-    }
-
-    graph_output = await run_grievance_workflow(graph_input)
-
-    # Apply graph results to the grievance
-    route = graph_output.get("policy_route", "AUTO_ASSIGN")
-    if route in ("SENSITIVE_REVIEW", "HUMAN_REVIEW"):
-        grievance.status = "IN_REVIEW"
-        grievance.workflow_state = "HUMAN_REVIEW_PENDING"
-    else:
-        grievance.status = "ASSIGNED"
-        grievance.workflow_state = "AUTO_ASSIGNED"
-
-    # Set category and SLA from policy
-    if graph_output.get("department_id"):
-        grievance.current_department_id = graph_output["department_id"]
-
-    # Merge priority/SLA results
-    priority_result = graph_output.get("priority_result", {})
-    if priority_result.get("priority"):
-        grievance.priority = priority_result["priority"]
-    if priority_result.get("priority_score") is not None:
-        grievance.priority_score = priority_result["priority_score"]
-
-    sla_result = graph_output.get("sla_result", {})
-    # SLA due date already set at creation; could be overridden here
-
-    # Record action results
-    for action in graph_output.get("action_results", []):
-        from app.services.audit import write_audit
-
-        await write_audit(
-            db,
-            actor_type=action.get("actor_type", "AI_SYSTEM"),
-            action=action.get("action", "unknown"),
-            entity_type="grievance",
-            entity_id=str(grievance.id),
-            actor_id=action.get("actor_id"),
-            reason=action.get("reason", "graph action"),
-            model_name=action.get("model_name"),
-            confidence=action.get("confidence"),
-        )
-
-    await db.commit()
-    await db.refresh(grievance)
 
     return envelope(
         data=GrievanceDetail.model_validate(grievance),
@@ -171,22 +65,57 @@ async def create_grievance(
 
 @router.get("")
 async def list_grievances(
-    profile: Profile = Depends(get_current_profile),
-    db: AsyncSession = Depends(get_db),
+    profile: Annotated[Profile, Depends(get_current_profile)],
+    db: Annotated[AsyncSession, Depends(get_db)],
     limit: int = Query(20, ge=1, le=100),
     cursor: str | None = Query(None),
 ):
-    """List the current citizen's grievances with cursor pagination."""
-    citizen = await get_citizen_profile(db, profile.id)
-    if citizen is None:
+    """List grievances - role-scoped.
+
+    Citizens see only their own grievances.
+    Officers see grievances in their department.
+    Admins see all grievances.
+    """
+    if profile.role == "citizen":
+        citizen = await get_citizen_profile(db, profile.id)
+        if citizen is None:
+            return envelope(data={"items": [], "next_cursor": None, "has_more": False})
+
+        items, has_more = await list_grievances_for_citizen(
+            db,
+            citizen.id,
+            limit=limit,
+            cursor=cursor,
+        )
+    elif profile.role in ("officer", "admin"):
+        officer = await get_officer_profile(db, profile.id)
+        if profile.role == "officer" and officer and officer.department_id:
+            items, has_more = await list_grievances_for_department(
+                db,
+                officer.department_id,
+                limit=limit,
+                cursor=cursor,
+            )
+        else:
+            # Admin or officer without department: see all
+            from sqlalchemy import desc, select
+
+            query = select(Grievance).order_by(desc(Grievance.submitted_at), desc(Grievance.id))
+            if cursor is not None:
+                from datetime import datetime
+
+                cursor_time = datetime.fromisoformat(cursor)
+                query = query.where(Grievance.submitted_at < cursor_time)
+            query = query.limit(limit + 1)
+            result = await db.execute(query)
+            rows = list(result.scalars().all())
+            has_more = len(rows) > limit
+            if has_more:
+                rows = rows[:limit]
+            items = rows
+    else:
         return envelope(data={"items": [], "next_cursor": None, "has_more": False})
 
-    items, has_more = await list_grievances_for_citizen(
-        db,
-        citizen.id,
-        limit=limit,
-        cursor=cursor,
-    )
     next_cursor = items[-1].submitted_at.isoformat() if items and has_more else None
     return envelope(
         data={
@@ -200,8 +129,8 @@ async def list_grievances(
 @router.get("/{grievance_id}", response_model=None)
 async def get_grievance(
     grievance_id: UUID,
-    profile: Profile = Depends(get_current_profile),
-    db: AsyncSession = Depends(get_db),
+    profile: Annotated[Profile, Depends(get_current_profile)],
+    db: Annotated[AsyncSession, Depends(get_db)],
 ):
     """Get a single grievance by ID."""
     grievance = await get_grievance_by_id(db, grievance_id)
@@ -222,8 +151,8 @@ async def get_grievance(
 @router.get("/{grievance_id}/timeline")
 async def get_grievance_timeline(
     grievance_id: UUID,
-    profile: Profile = Depends(get_current_profile),
-    db: AsyncSession = Depends(get_db),
+    profile: Annotated[Profile, Depends(get_current_profile)],
+    db: Annotated[AsyncSession, Depends(get_db)],
 ):
     """Get the status timeline for a grievance."""
     grievance = await get_grievance_by_id(db, grievance_id)
@@ -231,6 +160,7 @@ async def get_grievance_timeline(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="grievance_not_found")
 
     from sqlalchemy import desc, select
+
     from app.models.grievance import GrievanceStatusHistory
 
     result = await db.execute(
@@ -262,8 +192,8 @@ async def get_grievance_timeline(
 async def patch_grievance_status(
     grievance_id: UUID,
     payload: StatusUpdateRequest,
-    profile: Profile = Depends(get_current_profile),
-    db: AsyncSession = Depends(get_db),
+    profile: Annotated[Profile, Depends(get_current_profile)],
+    db: Annotated[AsyncSession, Depends(get_db)],
 ):
     """Update a grievance status (officer/admin scoped)."""
     grievance = await svc_update_status(
@@ -283,8 +213,8 @@ async def patch_grievance_status(
 async def assign_grievance(
     grievance_id: UUID,
     payload: AssignmentRequest,
-    profile: Profile = Depends(get_current_profile),
-    db: AsyncSession = Depends(get_db),
+    profile: Annotated[Profile, Depends(get_current_profile)],
+    db: Annotated[AsyncSession, Depends(get_db)],
 ):
     """Assign a grievance to a department/officer."""
     grievance = await get_grievance_by_id(db, grievance_id)

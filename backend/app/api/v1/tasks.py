@@ -2,33 +2,35 @@
 
 from __future__ import annotations
 
+from datetime import UTC
+from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_current_profile, get_db, get_settings_dependency
+from app.api.deps import get_current_profile, get_db
 from app.core.idempotency import idempotent
 from app.models.user import Profile
-from app.repositories.task import get_task
 from app.repositories.work_order import create_work_order
 from app.schemas.common import envelope
-from app.services.tasks import create_task as svc_create_task, get_open_tasks_for_grievance
+from app.services.tasks import create_task as svc_create_task
 
 router = APIRouter(tags=["tasks"])
 
 
 @router.get("")
 async def list_tasks(
-    profile: Profile = Depends(get_current_profile),
-    db: AsyncSession = Depends(get_db),
+    profile: Annotated[Profile, Depends(get_current_profile)],
+    db: Annotated[AsyncSession, Depends(get_db)],
     grievance_id: str | None = Query(None),
     limit: int = Query(20, ge=1, le=100),
     cursor: str | None = Query(None),
 ):
     """List linked tasks."""
     from sqlalchemy import desc, select
-    from app.models.task import GrievanceTask
+
+    from app.models.grievance import GrievanceTask
 
     query = select(GrievanceTask)
     if grievance_id:
@@ -65,8 +67,8 @@ async def list_tasks(
 @router.post("")
 async def create_task(
     body: dict,
-    profile: Profile = Depends(get_current_profile),
-    db: AsyncSession = Depends(get_db),
+    profile: Annotated[Profile, Depends(get_current_profile)],
+    db: Annotated[AsyncSession, Depends(get_db)],
 ):
     """Create a linked task (Extension 3)."""
     grievance_id = body.get("grievance_id")
@@ -99,18 +101,15 @@ async def create_task(
 async def update_task_status(
     task_id: str,
     body: dict,
-    profile: Profile = Depends(get_current_profile),
-    db: AsyncSession = Depends(get_db),
+    profile: Annotated[Profile, Depends(get_current_profile)],
+    db: Annotated[AsyncSession, Depends(get_db)],
 ):
     """Update a task status (Extension 3)."""
     from sqlalchemy import select
-    from app.models.task import GrievanceTask
 
-    result = await db.execute(
-        select(__import__("app.models.task", fromlist=["GrievanceTask"]).GrievanceTask).where(
-            __import__("app.models.task", fromlist=["GrievanceTask"]).GrievanceTask.id == task_id
-        )
-    )
+    from app.models.grievance import GrievanceTask
+
+    result = await db.execute(select(GrievanceTask).where(GrievanceTask.id == task_id))
     task = result.scalar_one_or_none()
     if task is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="task_not_found")
@@ -122,8 +121,8 @@ async def update_task_status(
 
     task.status = new_status
     if new_status == "DONE":
-        from datetime import datetime, timezone
-        task.completed_at = datetime.now(timezone.utc)
+        from datetime import datetime
+        task.completed_at = datetime.now(UTC)
     db.add(task)
     await db.commit()
     return envelope(data={"task_id": task_id, "status": new_status})
@@ -133,12 +132,13 @@ async def update_task_status(
 async def transfer_task(
     task_id: str,
     body: dict,
-    profile: Profile = Depends(get_current_profile),
-    db: AsyncSession = Depends(get_db),
+    profile: Annotated[Profile, Depends(get_current_profile)],
+    db: Annotated[AsyncSession, Depends(get_db)],
 ):
     """Transfer a task between departments with loop rule (Extension 3)."""
     from sqlalchemy import desc, select
-    from app.models.task import GrievanceTask, TaskTransfer
+
+    from app.models.grievance import GrievanceTask, TaskTransfer
 
     to_department_id = body.get("to_department_id")
     if not to_department_id:
@@ -162,8 +162,6 @@ async def transfer_task(
 
     progress_since_last = False
     if transfers:
-        # Check if there's been a status change, work note, or evidence since last transfer
-        last_transfer = transfers[0]
         # Simple check: if there's been any task status change after the last transfer
         progress_since_last = body.get("progress_since_last_transfer", False)
 
@@ -186,7 +184,6 @@ async def transfer_task(
                 "locked": True,
                 "reason": "Loop detected: A→B→A without progress. Task locked. Senior officer assigned.",
             },
-            status_code=status.HTTP_400_BAD_REQUEST,
         )
 
     # Record the transfer

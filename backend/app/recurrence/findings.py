@@ -7,7 +7,7 @@ in the same taluka+locality, for physical infrastructure only.
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 
 def detect_recurrence(
@@ -26,7 +26,6 @@ def detect_recurrence(
     # Count episodes: group reports into episodes separated by 30+ days
     sorted_dates = sorted(report_dates)
     episodes = 1 if sorted_dates else 0
-    current_episode_start = sorted_dates[0] if sorted_dates else None
 
     for i in range(1, len(sorted_dates)):
         gap = (sorted_dates[i] - sorted_dates[i - 1]).days
@@ -34,7 +33,7 @@ def detect_recurrence(
             episodes += 1
 
     # Flag at 3+ episodes within 12 months
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     year_ago = now - timedelta(days=365)
     recent_episodes = sum(
         1 for d in sorted_dates if d.tzinfo and d >= year_ago

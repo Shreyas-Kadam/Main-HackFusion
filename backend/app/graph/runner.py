@@ -40,6 +40,7 @@ async def run_grievance_workflow(input: GrievanceGraphState) -> dict:
     return {
         "grievance_id": result.get("grievance_id"),
         "policy_route": result.get("policy_route"),
+        "department_id": result.get("department_id"),
         "action_results": result.get("action_results", []),
         "human_review_required": result.get("policy_route") in
         ("SENSITIVE_REVIEW", "HUMAN_REVIEW"),

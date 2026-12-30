@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_current_profile, get_db, get_settings_dependency
-from app.repositories.review import get_human_review
+from app.api.deps import get_current_profile, get_db
+from app.models.user import Profile
 from app.schemas.common import envelope
 from app.services.review import create_review_request, decide_review
 
@@ -17,13 +18,14 @@ router = APIRouter(tags=["reviews"])
 
 @router.get("")
 async def list_reviews(
-    profile = Depends(get_current_profile),
-    db: AsyncSession = Depends(get_db),
+    profile: Annotated[Profile, Depends(get_current_profile)],
+    db: Annotated[AsyncSession, Depends(get_db)],
     limit: int = Query(20, ge=1, le=100),
     cursor: str | None = Query(None),
 ):
     """List pending human review requests."""
     from sqlalchemy import desc, select
+
     from app.models.review import HumanReview
 
     query = select(HumanReview).order_by(desc(HumanReview.created_at))
@@ -56,8 +58,8 @@ async def list_reviews(
 async def review_decision(
     review_id: UUID,
     body: dict,
-    profile = Depends(get_current_profile),
-    db: AsyncSession = Depends(get_db),
+    profile: Annotated[Profile, Depends(get_current_profile)],
+    db: Annotated[AsyncSession, Depends(get_db)],
 ):
     """Approve/modify/request-info on a review."""
     decision = body.get("decision")
@@ -91,8 +93,8 @@ async def review_decision(
 @router.post("")
 async def create_review(
     body: dict,
-    profile = Depends(get_current_profile),
-    db: AsyncSession = Depends(get_db),
+    profile: Annotated[Profile, Depends(get_current_profile)],
+    db: Annotated[AsyncSession, Depends(get_db)],
 ):
     """Create a human review request for a grievance."""
     grievance_id = body.get("grievance_id")

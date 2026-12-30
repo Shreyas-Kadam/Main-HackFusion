@@ -7,10 +7,10 @@ request is available in subsequent requests (within the same process).
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
-from datetime import datetime, timezone
-from typing import Any
 import uuid as uuid_module
+from collections.abc import AsyncIterator
+from datetime import UTC, datetime
+from typing import Any, ClassVar
 
 
 class MockResult:
@@ -39,7 +39,7 @@ class MockResult:
 class MockSession:
     """Mock async session with in-memory storage."""
 
-    _store: dict[str, list[dict]] = {}
+    _store: ClassVar[dict[str, list[dict]]] = {}
 
     def __init__(self):
         self._pending_adds: list[Any] = []
@@ -60,7 +60,7 @@ class MockSession:
                 instance.id = uuid_module.uuid4()
 
             # Set timestamps
-            now = datetime.now(timezone.utc)
+            now = datetime.now(UTC)
             if hasattr(instance, "created_at") and instance.created_at is None:
                 instance.created_at = now
             if hasattr(instance, "updated_at") and instance.updated_at is None:
@@ -81,15 +81,12 @@ class MockSession:
 
     async def commit(self) -> None:
         """Commit pending changes (no-op after flush)."""
-        pass
 
     async def refresh(self, instance: Any) -> None:
         """Refresh instance from store (no-op for mock)."""
-        pass
 
     async def close(self) -> None:
         """Close the session (no-op for mock)."""
-        pass
 
     async def execute(self, *args, **kwargs) -> MockResult:
         """Execute a query against the in-memory store.
@@ -97,7 +94,6 @@ class MockSession:
         Supports basic SQLAlchemy select queries with WHERE clauses on
         primary key equality, and simple table scans.
         """
-        from sqlalchemy import select
 
         # Try to extract the query from args
         if args:
@@ -153,7 +149,7 @@ class MockSession:
 
             return MockResult(rows=rows)
 
-        except Exception:
+        except (AttributeError, KeyError, TypeError, ValueError):
             return MockResult()
 
     async def __aenter__(self):

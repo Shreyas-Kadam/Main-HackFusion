@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Query, status
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_current_profile, get_db, get_settings_dependency
+from app.api.deps import get_current_profile, get_db
 from app.models.user import Profile
 
 router = APIRouter(tags=["notifications"])
@@ -13,8 +15,8 @@ router = APIRouter(tags=["notifications"])
 
 @router.get("")
 async def list_notifications(
-    profile: Profile = Depends(get_current_profile),
-    db: AsyncSession = Depends(get_db),
+    profile: Annotated[Profile, Depends(get_current_profile)],
+    db: Annotated[AsyncSession, Depends(get_db)],
     limit: int = Query(20, ge=1, le=100),
     cursor: str | None = Query(None),
 ):
@@ -30,8 +32,8 @@ async def list_notifications(
 @router.post("/{notification_id}/read")
 async def mark_notification_read(
     notification_id: str,
-    profile: Profile = Depends(get_current_profile),
-    db: AsyncSession = Depends(get_db),
+    profile: Annotated[Profile, Depends(get_current_profile)],
+    db: Annotated[AsyncSession, Depends(get_db)],
 ):
     """Mark a notification as read."""
     return {

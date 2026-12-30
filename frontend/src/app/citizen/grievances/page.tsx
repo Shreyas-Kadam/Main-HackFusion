@@ -1,63 +1,212 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { supabase } from "@/lib/supabase";
-import { getGrievances } from "@/lib/api-client";
-import { StatusBadge } from "@/components/shared";
+import Link from "next/link";
+import { useMemo, useState } from "react";
+import { PlusCircle, Search } from "lucide-react";
+import { useAuth } from "@/components/auth-provider";
+import { useCategories, useInfiniteGrievances } from "@/hooks";
+import { useRealtime } from "@/hooks/realtime";
+import { useLang } from "@/lib/i18n";
+import {
+  EmptyState,
+  ErrorBanner,
+  PageLoadingSkeleton,
+  PriorityBadge,
+  SlaRiskBadge,
+  StatusBadge,
+} from "@/components/shared";
+import { Button } from "@/components/ui/button";
+import { Input, Label } from "@/components/ui/input";
+
+const STATUS_OPTIONS = [
+  "ALL",
+  "SUBMITTED",
+  "IN_REVIEW",
+  "ASSIGNED",
+  "IN_PROGRESS",
+  "RESOLVED",
+  "CLOSED",
+  "REOPENED",
+] as const;
 
 export default function GrievancesListPage() {
-  const [grievances, setGrievances] = useState<any[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [token, setToken] = useState<string | null>(null);
+  const { token, profile } = useAuth();
+  const { t } = useLang();
+  const [searchTerm, setSearchTerm] = useState("");
+  const [statusFilter, setStatusFilter] = useState<string>("ALL");
 
-  useEffect(() => {
-    let mounted = true;
-    (async () => {
-      const { data } = await supabase.auth.getSession();
-      if (data?.session) {
-        setToken(data.session.access_token);
-        try {
-          const res = await getGrievances(data.session.access_token);
-          if (mounted && res.success) {
-            setGrievances(res.data.items || []);
-          }
-        } catch (e) {
-          console.error("Failed to load grievances", e);
-        }
-      }
-      setLoading(false);
-    })();
-    return () => {
-      mounted = false;
-    };
-  }, []);
+  const grievancesQuery = useInfiniteGrievances(token, 20);
+  const categoriesQuery = useCategories(token);
 
-  if (loading) return <div className="p-4">Loading...</div>;
-  if (!token) return <div className="p-4">Please sign in.</div>;
+  useRealtime(
+    profile?.id ? [`citizen:${profile.id}`] : [],
+    [["grievances", token]]
+  );
+
+  const categoryMap = useMemo(() => {
+    const items = categoriesQuery.data?.data?.items || [];
+    return new Map(items.map((c) => [c.id, c.name]));
+  }, [categoriesQuery.data]);
+
+  const allItems = useMemo(() => {
+    return grievancesQuery.data?.pages.flatMap((p) => p.data.items || []) || [];
+  }, [grievancesQuery.data]);
+
+  const filteredItems = useMemo(() => {
+    const q = searchTerm.trim().toLowerCase();
+    return allItems.filter((g) => {
+      if (statusFilter !== "ALL" && g.status !== statusFilter) return false;
+      if (!q) return true;
+      const catName = (g.category_id && categoryMap.get(g.category_id)) || "";
+      return (
+        g.tracking_no.toLowerCase().includes(q) ||
+        (g.category_id || "").toLowerCase().includes(q) ||
+        catName.toLowerCase().includes(q)
+      );
+    });
+  }, [allItems, statusFilter, searchTerm, categoryMap]);
+
+  if (grievancesQuery.isLoading) {
+    return <PageLoadingSkeleton />;
+  }
+
+  if (grievancesQuery.isError) {
+    return (
+      <div className="space-y-4">
+        <h1 className="text-2xl font-bold">{t("my.grievances")}</h1>
+        <ErrorBanner
+          message={grievancesQuery.error.message}
+          onRetry={() => grievancesQuery.refetch()}
+        />
+      </div>
+    );
+  }
 
   return (
-    <div>
-      <h1 className="text-2xl font-bold mb-4">My Grievances</h1>
-      <div className="grid gap-4">
-        {grievances.length === 0 ? (
-          <p className="text-gray-500">No grievances found.</p>
-        ) : (
-          grievances.map((g: any) => (
-            <div key={g.id} className="border p-4 rounded hover:shadow-md cursor-pointer transition-shadow" onClick={() => {}}>
-              <div className="flex justify-between items-start">
-                <div>
-                  <h3 className="font-semibold">{g.tracking_no}</h3>
-                  <p className="text-sm text-gray-600">{g.category_id || "Uncategorized"}</p>
-                </div>
-                <div className="text-right">
-                  <StatusBadge status={g.status} />
-                  <p className="text-xs text-gray-500 mt-1">{new Date(g.submitted_at).toLocaleDateString()}</p>
-                </div>
-              </div>
-            </div>
-          ))
-        )}
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-bold tracking-tight text-foreground">
+            {t("my.grievances")}
+          </h1>
+          <p className="text-sm text-muted-foreground">
+            View, filter, and track all your submitted grievances.
+          </p>
+        </div>
+        <Link href="/citizen/grievances/new">
+          <Button size="sm">
+            <PlusCircle className="h-4 w-4" aria-hidden="true" />
+            {t("new.grievance")}
+          </Button>
+        </Link>
       </div>
+
+      <search className="card p-4">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+          <div className="sm:col-span-2">
+            <Label htmlFor="citizen-search" className="mb-1.5">
+              {t("search")}
+            </Label>
+            <div className="relative">
+              <Search
+                className="pointer-events-none absolute left-3 top-3 h-4 w-4 text-muted-foreground"
+                aria-hidden="true"
+              />
+              <Input
+                id="citizen-search"
+                type="search"
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+                placeholder="Search by tracking number or category..."
+                className="pl-9"
+              />
+            </div>
+          </div>
+          <div>
+            <Label htmlFor="citizen-status-filter" className="mb-1.5">
+              {t("status")}
+            </Label>
+            <select
+              id="citizen-status-filter"
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+              className="select"
+            >
+              {STATUS_OPTIONS.map((opt) => (
+                <option key={opt} value={opt}>
+                  {opt === "ALL" ? t("all") : opt}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+      </search>
+
+      {filteredItems.length === 0 ? (
+        <EmptyState
+          title={t("no.data")}
+          description="No grievances match the current filter."
+          action={
+            <Link href="/citizen/grievances/new">
+              <Button>{t("new.grievance")}</Button>
+            </Link>
+          }
+        />
+      ) : (
+        <div className="space-y-3">
+          {filteredItems.map((g) => {
+            const slaRisk = g.breach_risk
+              ? g.breach_risk > 0.7
+                ? "BREACHED"
+                : g.breach_risk > 0.4
+                ? "AT_RISK"
+                : "LOW"
+              : "LOW";
+
+            return (
+              <Link
+                key={g.id}
+                href={`/citizen/grievances/${g.id}`}
+                className="card flex flex-wrap items-center justify-between gap-4 p-4 transition-colors hover:bg-muted/40"
+              >
+                <div className="space-y-1">
+                  <p className="font-mono text-sm font-bold text-primary">
+                    {g.tracking_no}
+                  </p>
+                  <p className="text-sm text-foreground">
+                    {(g.category_id && categoryMap.get(g.category_id)) ||
+                      g.category_id ||
+                      "Uncategorized"}
+                  </p>
+                  <p className="text-xs text-muted-foreground">
+                    Submitted {new Date(g.submitted_at).toLocaleString()}
+                    {g.sla_due_at
+                      ? ` · SLA due ${new Date(g.sla_due_at).toLocaleDateString()}`
+                      : ""}
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <StatusBadge status={g.status} />
+                  <PriorityBadge priority={g.priority || "MEDIUM"} />
+                  <SlaRiskBadge risk={slaRisk} />
+                </div>
+              </Link>
+            );
+          })}
+        </div>
+      )}
+
+      {grievancesQuery.hasNextPage && (
+        <div className="flex justify-center">
+          <Button
+            variant="outline"
+            onClick={() => grievancesQuery.fetchNextPage()}
+            disabled={grievancesQuery.isFetchingNextPage}
+          >
+            {grievancesQuery.isFetchingNextPage ? t("loading") : t("load.more")}
+          </Button>
+        </div>
+      )}
     </div>
   );
 }

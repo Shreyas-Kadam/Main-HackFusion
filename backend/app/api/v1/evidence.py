@@ -2,17 +2,18 @@
 
 from __future__ import annotations
 
+from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status, UploadFile, File
+from fastapi import APIRouter, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_current_profile, get_db, get_settings_dependency
+from app.api.deps import get_current_profile, get_db
 from app.core.idempotency import idempotent
-from app.evidence.verdict import verify_evidence
 from app.evidence.fingerprint import compute_fingerprint
+from app.evidence.verdict import verify_evidence
 from app.models.user import Profile
-from app.repositories.evidence import get_repair_evidence, create_repair_evidence
+from app.repositories.evidence import create_repair_evidence, get_repair_evidence
 from app.schemas.common import envelope
 
 router = APIRouter(tags=["evidence"])
@@ -22,8 +23,8 @@ router = APIRouter(tags=["evidence"])
 async def submit_evidence(
     grievance_id: str,
     body: dict,
-    profile: Profile = Depends(get_current_profile),
-    db: AsyncSession = Depends(get_db),
+    profile: Annotated[Profile, Depends(get_current_profile)],
+    db: Annotated[AsyncSession, Depends(get_db)],
 ):
     """Submit repair photos for evidence check (Extension 4)."""
     photo_before_url = body.get("photo_before_url")
@@ -68,8 +69,8 @@ async def submit_evidence(
 @router.get("/{grievance_id}/verdict")
 async def get_evidence_verdict(
     grievance_id: str,
-    profile: Profile = Depends(get_current_profile),
-    db: AsyncSession = Depends(get_db),
+    profile: Annotated[Profile, Depends(get_current_profile)],
+    db: Annotated[AsyncSession, Depends(get_db)],
 ):
     """Get the evidence verdict for a grievance."""
     evidence = await get_repair_evidence(db, grievance_id=UUID(grievance_id))

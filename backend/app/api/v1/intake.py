@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_profile, get_db, get_settings_dependency
+from app.config.settings import Settings
+from app.models.user import Profile
 from app.repositories.user import get_citizen_profile
 from app.schemas.common import envelope
 from app.services.intake import (
@@ -22,9 +25,9 @@ router = APIRouter(tags=["intake"])
 
 @router.post("/sessions", status_code=status.HTTP_201_CREATED)
 async def create_intake_session(
-    profile = Depends(get_current_profile),
-    db: AsyncSession = Depends(get_db),
-    _settings=Depends(get_settings_dependency),
+    profile: Annotated[Profile, Depends(get_current_profile)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _settings: Annotated[Settings, Depends(get_settings_dependency)],
 ):
     """Create a draft intake session for the current citizen."""
     intake = await create_intake_session_service(
@@ -45,8 +48,8 @@ async def create_intake_session(
 async def send_intake_message(
     session_id: UUID,
     body: dict,
-    profile = Depends(get_current_profile),
-    db: AsyncSession = Depends(get_db),
+    profile: Annotated[Profile, Depends(get_current_profile)],
+    db: Annotated[AsyncSession, Depends(get_db)],
 ):
     """Send a chat turn in an intake session."""
     text = body.get("text", "")
@@ -65,8 +68,8 @@ async def send_intake_message(
 async def confirm_intake(
     session_id: UUID,
     body: dict,
-    profile = Depends(get_current_profile),
-    db: AsyncSession = Depends(get_db),
+    profile: Annotated[Profile, Depends(get_current_profile)],
+    db: Annotated[AsyncSession, Depends(get_db)],
 ):
     """Confirm an intake session and create a grievance."""
     idempotency_key = body.get("idempotency_key")
@@ -80,14 +83,18 @@ async def confirm_intake(
         intake_id=session_id,
         citizen_id=profile.id,
         idempotency_key=idempotency_key,
+        category_id=body.get("category_id"),
+        taluka=body.get("taluka"),
+        locality=body.get("locality"),
+        original_text=body.get("original_text"),
     )
     return envelope(data=result)
 
 
 @router.get("/sessions")
 async def list_intake_sessions(
-    profile = Depends(get_current_profile),
-    db: AsyncSession = Depends(get_db),
+    profile: Annotated[Profile, Depends(get_current_profile)],
+    db: Annotated[AsyncSession, Depends(get_db)],
     limit: int = Query(20, ge=1, le=100),
     cursor: str | None = Query(None),
 ):
@@ -118,7 +125,6 @@ async def list_intake_sessions(
 @router.post("/transcribe")
 async def transcribe_audio():
     """Transcribe voice audio (Groq Whisper)."""
-    from app.llm.speech_to_text import transcribe_audio as stt
 
     # The actual audio handling would need multipart upload; this is a stub
     # that returns the mock transcript. Real implementation accepts audio file.

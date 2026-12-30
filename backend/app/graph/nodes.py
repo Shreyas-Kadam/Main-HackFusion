@@ -11,15 +11,21 @@ updated state.  Real implementations integrate:
 
 from __future__ import annotations
 
+import logging
+
+from sqlalchemy.exc import SQLAlchemyError
+
+from app.agents.llm_based.intake import intake_extraction
 from app.agents.llm_based.retrieval import retrieve_historical_cases
 from app.agents.rule_based.duplicate import find_duplicates
-from app.agents.llm_based.intake import intake_extraction
-from app.agents.rule_based.prescreen import prescreen
 from app.agents.rule_based.policy import effective_policy
+from app.agents.rule_based.prescreen import prescreen
 from app.agents.rule_based.sla_priority import calculate_priority_and_sla
 from app.graph.state import GrievanceGraphState
 from app.observability.tracing import end_span, start_span
 from app.realtime.events import emit_event
+
+logger = logging.getLogger(__name__)
 
 
 async def _emit(grievance_id: str, event_type: str, payload: dict) -> None:
@@ -30,8 +36,8 @@ async def _emit(grievance_id: str, event_type: str, payload: dict) -> None:
             event_type=event_type,
             payload=payload,
         )
-    except Exception:
-        pass
+    except (OSError, RuntimeError, ValueError) as exc:
+        logger.debug("Socket emit skipped for grievance %s: %s", grievance_id, exc)
 
 
 async def prescreen_node(state: GrievanceGraphState) -> GrievanceGraphState:
@@ -95,6 +101,7 @@ async def policy_node(state: GrievanceGraphState) -> GrievanceGraphState:
             previously_sensitive=state.get("sensitive", False),
         )
         state["policy_route"] = result.get("route", "HUMAN_REVIEW")
+        state["department_id"] = result.get("department_id")
         state["sensitive"] = result.get("sensitive", False)
         state["identity_hiding"] = result.get("identity_hiding", False)
         if result.get("sla_days"):
@@ -109,7 +116,7 @@ async def policy_node(state: GrievanceGraphState) -> GrievanceGraphState:
                 "sensitive": state["sensitive"],
             },
         )
-    except Exception:
+    except (SQLAlchemyError, RuntimeError, OSError):
         state["policy_route"] = "HUMAN_REVIEW"
         state["warnings"] = state.get("warnings", []) + [
             "policy check deferred — database unavailable"

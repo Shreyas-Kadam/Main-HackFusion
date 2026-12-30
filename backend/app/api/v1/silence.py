@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta
+from typing import Annotated
+from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_current_profile, get_db, get_settings_dependency
+from app.api.deps import get_current_profile, get_db
 from app.core.clock import async_now
 from app.core.idempotency import idempotent
 from app.models.user import Profile
@@ -19,11 +21,12 @@ router = APIRouter(tags=["silence"])
 
 @router.get("/reminders")
 async def list_reminders(
-    profile: Profile = Depends(get_current_profile),
-    db: AsyncSession = Depends(get_db),
+    profile: Annotated[Profile, Depends(get_current_profile)],
+    db: Annotated[AsyncSession, Depends(get_db)],
 ):
     """List pending reminders (Extension 5 server side)."""
     from sqlalchemy import select
+
     from app.models.recurrence import Reminder
 
     result = await db.execute(select(Reminder).order_by(Reminder.created_at.desc()).limit(50))
@@ -48,8 +51,8 @@ async def list_reminders(
 @router.post("/reminders")
 async def create_reminder(
     body: dict,
-    profile: Profile = Depends(get_current_profile),
-    db: AsyncSession = Depends(get_db),
+    profile: Annotated[Profile, Depends(get_current_profile)],
+    db: Annotated[AsyncSession, Depends(get_db)],
 ):
     """Create a reminder (Extension 5)."""
     from app.services.reminders import create_reminder as svc_create_reminder
@@ -78,17 +81,17 @@ async def create_reminder(
 
 @router.get("/unconfirmed")
 async def get_unconfirmed_queue(
-    profile: Profile = Depends(get_current_profile),
-    db: AsyncSession = Depends(get_db),
+    profile: Annotated[Profile, Depends(get_current_profile)],
+    db: Annotated[AsyncSession, Depends(get_db)],
 ):
     """Get the 'Unconfirmed' queue for officers (Extension 5)."""
     from sqlalchemy import select
+
     from app.models.grievance import Grievance
 
     now = await async_now()
-    # Cases resolved but not confirmed by citizen for 48h or 5 days
+    # Cases resolved but not confirmed by citizen for 48h
     cutoff_48h = now - timedelta(hours=48)
-    cutoff_5d = now - timedelta(days=5)
 
     result = await db.execute(
         select(Grievance).where(
@@ -116,8 +119,8 @@ async def get_unconfirmed_queue(
 
 @router.get("/drafts")
 async def get_unfinished_drafts(
-    profile: Profile = Depends(get_current_profile),
-    db: AsyncSession = Depends(get_db),
+    profile: Annotated[Profile, Depends(get_current_profile)],
+    db: Annotated[AsyncSession, Depends(get_db)],
 ):
     """Get unfinished draft reports (Extension 5 - 'Continue your report')."""
     items, _ = await list_intake_sessions_for_citizen(db, profile.id, limit=50)

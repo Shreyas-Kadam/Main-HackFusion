@@ -7,9 +7,10 @@ SUGGESTED. Never deletes or merges records.
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import select, text as sql_text
+from sqlalchemy import text as sql_text
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database.session import get_db_session
@@ -31,8 +32,6 @@ async def find_duplicates(
 
     Returns {candidates: [...], decision: "NONE"|"SUGGESTED", reason: str}
     """
-    candidates = []
-
     # If we have text but no embedding, generate one
     if embedding is None and text:
         embedding_model = get_embedding_model()
@@ -77,18 +76,18 @@ async def find_duplicates(
     if db_session is not None:
         try:
             vector_candidates = await _run_search(db_session)
-        except Exception:
+        except (SQLAlchemyError, RuntimeError, ValueError, OSError):
             vector_candidates = []
     else:
         try:
             async for session in get_db_session():
                 vector_candidates = await _run_search(session)
                 break
-        except Exception:
+        except (SQLAlchemyError, RuntimeError, ValueError, OSError):
             vector_candidates = []
 
     # Filter by location and time window
-    now = submitted_at or datetime.now(timezone.utc)
+    now = submitted_at or datetime.now(UTC)
     time_window = now - timedelta(days=30)
 
     scored = []
@@ -108,7 +107,7 @@ async def find_duplicates(
         if c.get("submitted_at"):
             sub_time = c["submitted_at"]
             if hasattr(sub_time, "tzinfo") and sub_time.tzinfo is None:
-                sub_time = sub_time.replace(tzinfo=timezone.utc)
+                sub_time = sub_time.replace(tzinfo=UTC)
             if sub_time >= time_window:
                 score += 0.1
                 reasons.append("recent")

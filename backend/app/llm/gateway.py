@@ -6,8 +6,7 @@ directly.  Mock mode is the default in development and CI.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
-from typing import Any
+from datetime import UTC, datetime
 
 from app.config.settings import get_settings
 from app.llm.providers import GroqProvider, MockProvider, OpenRouterProvider
@@ -25,7 +24,7 @@ class LLMGateway:
         self._provider = self._build_provider()
         self._daily_count = 0
         self._daily_tokens = 0
-        self._last_reset = datetime.now(timezone.utc).date()
+        self._last_reset = datetime.now(UTC).date()
 
     def _build_provider(self):
         mode = self.settings.llm_mode
@@ -69,7 +68,7 @@ class LLMGateway:
             )
 
         # Budget check
-        today = datetime.now(timezone.utc).date()
+        today = datetime.now(UTC).date()
         if today != self._last_reset:
             self._daily_count = 0
             self._daily_tokens = 0
@@ -79,7 +78,6 @@ class LLMGateway:
             raise LLMBudgetExceeded("daily LLM request limit reached")
 
         # Try with one retry
-        last_error: Exception | None = None
         for attempt in range(2):
             try:
                 result = await self._provider.chat(
@@ -92,8 +90,7 @@ class LLMGateway:
                 return result
             except LLMBudgetExceeded:
                 raise
-            except Exception as exc:  # noqa: BLE001
-                last_error = exc
+            except Exception:  # noqa: BLE001
                 if attempt == 0:
                     continue  # retry once
                 break

@@ -9,17 +9,16 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
-from typing import Any, TypeVar
+from typing import Any
 
 from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.database.session import get_db_session
 from app.models import IdempotencyKey
 
-T = TypeVar("T")
 
-
-async def idempotent(
+async def idempotent[T](
     *,
     scope: str,
     key: str,
@@ -55,7 +54,10 @@ async def idempotent(
                 await session.flush()
 
             try:
-                result_value = run()
+                if asyncio.iscoroutinefunction(run):
+                    result_value = await run()
+                else:
+                    result_value = run()
                 row.status = "COMPLETED"
                 row.response_payload = (
                     result_value if isinstance(result_value, dict) else {"result": result_value}
@@ -67,7 +69,7 @@ async def idempotent(
                 await session.commit()
                 raise
             break
-    except Exception:
+    except (SQLAlchemyError, RuntimeError, OSError):
         # Database unavailable — execute without idempotency caching
         if asyncio.iscoroutinefunction(run):
             return await run()

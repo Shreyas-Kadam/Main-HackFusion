@@ -6,14 +6,32 @@ tracking number + policy decision, using FastAPI TestClient with mocked DB.
 
 from __future__ import annotations
 
+import pytest
 from fastapi.testclient import TestClient
 
+from app.api.deps import get_db
 from app.main import create_app
 
 _socket_app = create_app()
 app = _socket_app.other_asgi_app  # inner FastAPI app
 
 client = TestClient(app)
+
+
+@pytest.fixture(autouse=True)
+def _override_integration_app_db(isolated_test_environment):
+    """Ensure this test module's FastAPI app uses the isolated test DB session."""
+    factory = isolated_test_environment
+
+    async def _override_get_db():
+        async with factory() as session:
+            yield session
+
+    app.dependency_overrides[get_db] = _override_get_db
+    try:
+        yield
+    finally:
+        app.dependency_overrides.pop(get_db, None)
 
 
 def test_health_endpoint():
@@ -167,6 +185,7 @@ def test_grievance_detail_and_timeline():
             "category_id": "C001",
         },
     )
+    assert create_resp.status_code == 201
 
     list_resp = client.get(
         "/api/v1/grievances",
@@ -197,17 +216,52 @@ def test_grievance_detail_and_timeline():
 
 def test_work_order_creation():
     """POST /api/v1/work-orders should create a work order."""
+    import asyncio
+
+    from sqlalchemy import select
+
+    from app.database.session import get_session_factory
+    from app.models.user import Department
+
+    factory = get_session_factory()
+
+    async def get_dept_id():
+        async with factory() as session:
+            result = await session.execute(
+                select(Department).where(Department.code == "D021")
+            )
+            dept = result.scalar_one_or_none()
+            return str(dept.id) if dept else None
+
+    dept_id = asyncio.run(get_dept_id())
+
+    # First create a grievance to link the work order to
+    create_resp = client.post(
+        "/api/v1/grievances",
+        headers={"Authorization": "Bearer mock-dev-token"},
+        json={
+            "idempotency_key": "wo-test-grievance-001",
+            "original_text": "Test grievance for work order",
+            "original_language": "en",
+            "category_id": "C001",
+            "taluka": "Nanded",
+            "locality": "Main Street",
+        },
+    )
+    assert create_resp.status_code == 201, create_resp.text
+    grievance_id = str(create_resp.json()["data"]["id"])
+
     response = client.post(
         "/api/v1/work-orders",
         headers={"Authorization": "Bearer mock-dev-token"},
         json={
-            "grievance_id": "00000000-0000-0000-0000-000000000001",
-            "department_id": "00000000-0000-0000-0000-000000000002",
+            "grievance_id": grievance_id,
+            "department_id": dept_id,
             "instructions": "Fix the pothole",
             "idempotency_key": "wo-test-001",
         },
     )
-    assert response.status_code == 200
+    assert response.status_code == 200, response.text
     data = response.json()
     assert data["success"] is True
 

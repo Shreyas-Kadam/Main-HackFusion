@@ -17,7 +17,6 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.deps import get_settings
 from app.api.v1.router import api_router
-from app.core.clock import async_now
 from app.database.session import get_db_session
 from app.realtime.events import emit_event
 from app.realtime.server import sio
@@ -40,7 +39,6 @@ async def connect(sid, environ, auth):
 @sio.event
 async def disconnect(sid):
     """Handle Socket.IO disconnect."""
-    pass
 
 
 @sio.event
@@ -103,6 +101,20 @@ def create_app() -> FastAPI:
         allow_methods=["*"],
         allow_headers=["*"],
     )
+
+    # ValueError -> 400 with clear detail (blocker #10)
+    @app.exception_handler(ValueError)
+    async def value_error_handler(request, exc: ValueError):
+        from fastapi.responses import JSONResponse
+        return JSONResponse(
+            status_code=400,
+            content={
+                "success": False,
+                "data": None,
+                "error": {"code": "VALIDATION_ERROR", "message": str(exc)},
+                "meta": {"request_id": "req_value_error", "timestamp": ""},
+            },
+        )
 
     # Health check (public, lightweight)
     @app.get("/health")

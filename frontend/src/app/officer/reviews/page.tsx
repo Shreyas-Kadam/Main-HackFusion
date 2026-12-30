@@ -1,111 +1,146 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { supabase } from "@/lib/supabase";
-
-const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
-
-async function fetchWithToken(path: string, token: string, options?: RequestInit) {
-  const res = await fetch(`${API_URL}${path}`, {
-    headers: { Authorization: `Bearer ${token}` },
-    ...options,
-  });
-  if (!res.ok) throw new Error(`Failed to fetch ${path}`);
-  return res.json();
-}
+import Link from "next/link";
+import { useState } from "react";
+import { useAuth } from "@/components/auth-provider";
+import { useDecideReview, useReviews } from "@/hooks";
+import { useLang } from "@/lib/i18n";
+import {
+  EmptyState,
+  ErrorBanner,
+  PageLoadingSkeleton,
+  StatusBadge,
+} from "@/components/shared";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { toaster } from "@/components/ui/sonner";
+import type { ReviewDecisionType } from "@/types";
 
 export default function ReviewsPage() {
-  const [reviews, setReviews] = useState<any[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [token, setToken] = useState<string | null>(null);
-  const [deciding, setDeciding] = useState<string | null>(null);
+  const { token } = useAuth();
+  const { t } = useLang();
+  const reviewsQuery = useReviews(token);
+  const decideMutation = useDecideReview(token);
+  const [notesById, setNotesById] = useState<Record<string, string>>({});
 
-  useEffect(() => {
-    let mounted = true;
-    (async () => {
-      const { data } = await supabase.auth.getSession();
-      if (data?.session) {
-        setToken(data.session.access_token);
-        try {
-          const res = await fetchWithToken("/api/v1/reviews", data.session.access_token);
-          if (mounted && res.success) {
-            setReviews(res.data.items || []);
-          }
-        } catch (e) {
-          console.error("Failed to load reviews", e);
-        }
-      }
-      setLoading(false);
-    })();
-    return () => {
-      mounted = false;
-    };
-  }, []);
+  if (reviewsQuery.isLoading) {
+    return <PageLoadingSkeleton rows={3} />;
+  }
 
-  const handleDecision = async (reviewId: string, decision: string) => {
-    setDeciding(reviewId);
+  if (reviewsQuery.isError) {
+    return (
+      <div className="space-y-4">
+        <h1 className="text-2xl font-bold">{t("reviews")}</h1>
+        <ErrorBanner
+          message={reviewsQuery.error.message}
+          onRetry={() => reviewsQuery.refetch()}
+        />
+      </div>
+    );
+  }
+
+  const reviews = reviewsQuery.data?.data?.items || [];
+
+  const handleDecision = async (reviewId: string, decision: ReviewDecisionType) => {
     try {
-      const res = await fetchWithToken(`/api/v1/reviews/${reviewId}/decision`, token!, {
-        method: "POST",
-        body: JSON.stringify({ decision }),
+      await decideMutation.mutateAsync({
+        reviewId,
+        decision,
+        notes: notesById[reviewId]?.trim() || undefined,
       });
-      if (res.success) {
-        setReviews(reviews.map((r) => (r.review_id === reviewId ? { ...r, status: decision } : r)));
-      }
-    } catch (e: any) {
-      alert(e.message);
-    } finally {
-      setDeciding(null);
+      toaster.success(`Review marked ${decision}`);
+    } catch (err) {
+      toaster.error(err instanceof Error ? err.message : t("error"));
     }
   };
 
-  if (loading) return <div className="p-4">Loading...</div>;
-  if (!token) return <div className="p-4">Please sign in.</div>;
-
   return (
-    <div>
-      <h1 className="text-2xl font-bold mb-4">Human Review Queue</h1>
-      <div className="grid gap-4">
-        {reviews.length === 0 ? (
-          <p className="text-gray-500">No pending reviews.</p>
-        ) : (
-          reviews.map((r: any) => (
-            <div key={r.review_id} className="border p-4 rounded flex justify-between items-start">
-              <div>
-                <h3 className="font-semibold">Review for Grievance {r.grievance_id}</h3>
-                <p className="text-sm text-gray-600">{r.reason}</p>
-                <p className="text-sm text-gray-500">Type: {r.review_type}</p>
-              </div>
-              <div className="flex gap-2">
-                {deciding === r.review_id ? (
-                  <span className="text-sm text-gray-500">Deciding...</span>
-                ) : (
-                  <>
-                    <button
+    <div className="space-y-6">
+      <div>
+        <h1 className="text-2xl font-bold tracking-tight text-foreground">
+          Human Review Queue
+        </h1>
+        <p className="text-sm text-muted-foreground">
+          Sensitive, policy-gated, and low-confidence cases awaiting authorised review.
+        </p>
+      </div>
+
+      {reviews.length === 0 ? (
+        <EmptyState
+          title="No review requests"
+          description="Human review items created by the policy gate will appear here."
+        />
+      ) : (
+        <div className="space-y-4">
+          {reviews.map((r) => {
+            const isPending = r.status === "PENDING";
+            return (
+              <div key={r.review_id} className="card p-5 space-y-3">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <span className="font-semibold text-foreground">
+                        {r.review_type}
+                      </span>
+                      <StatusBadge status={r.status} />
+                    </div>
+                    <p className="mt-1 text-sm text-muted-foreground">{r.reason}</p>
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      Grievance:{" "}
+                      <Link
+                        href={`/officer/grievances/${r.grievance_id}`}
+                        className="font-mono text-primary hover:underline"
+                      >
+                        {r.grievance_id}
+                      </Link>
+                    </p>
+                  </div>
+                </div>
+
+                {isPending && (
+                  <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-border">
+                    <Input
+                      aria-label={`Decision notes for review ${r.review_id}`}
+                      value={notesById[r.review_id] || ""}
+                      onChange={(e) =>
+                        setNotesById((prev) => ({
+                          ...prev,
+                          [r.review_id]: e.target.value,
+                        }))
+                      }
+                      placeholder="Decision notes (optional)"
+                      className="max-w-xs"
+                    />
+                    <Button
+                      size="sm"
+                      disabled={decideMutation.isPending}
                       onClick={() => handleDecision(r.review_id, "APPROVED")}
-                      className="px-4 py-2 bg-green-600 text-white rounded text-sm"
                     >
-                      Approve
-                    </button>
-                    <button
+                      {t("approve")}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={decideMutation.isPending}
                       onClick={() => handleDecision(r.review_id, "MODIFIED")}
-                      className="px-4 py-2 bg-yellow-600 text-white rounded text-sm"
                     >
-                      Modify
-                    </button>
-                    <button
+                      {t("modify")}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      disabled={decideMutation.isPending}
                       onClick={() => handleDecision(r.review_id, "INFO_REQUESTED")}
-                      className="px-4 py-2 bg-blue-600 text-white rounded text-sm"
                     >
-                      Request Info
-                    </button>
-                  </>
+                      {t("request.info")}
+                    </Button>
+                  </div>
                 )}
               </div>
-            </div>
-          ))
-        )}
-      </div>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 }

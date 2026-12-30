@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from app.tools.registry import register_tool, ToolSpec
 from pydantic import BaseModel
+
+from app.tools.registry import register_tool
 
 
 class AssignDepartmentInput(BaseModel):

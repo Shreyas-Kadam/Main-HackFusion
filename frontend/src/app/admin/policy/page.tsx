@@ -1,146 +1,260 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { supabase } from "@/lib/supabase";
+import { useState } from "react";
+import { useAuth } from "@/components/auth-provider";
+import { useActivatePolicy, usePolicyVersions, useValidatePolicy } from "@/hooks";
+import { useLang } from "@/lib/i18n";
+import {
+  EmptyState,
+  ErrorBanner,
+  PageLoadingSkeleton,
+  StubNotice,
+} from "@/components/shared";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
+import { Label } from "@/components/ui/input";
+import { toaster } from "@/components/ui/sonner";
+import type { PolicyValidationError } from "@/types";
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+async function readCsvFiles(fileList: FileList): Promise<{
+  files: Record<string, string>;
+  hash: string;
+}> {
+  const files: Record<string, string> = {};
+  for (const file of Array.from(fileList)) {
+    files[file.name] = await file.text();
+  }
+  const combined = Object.keys(files)
+    .sort()
+    .map((k) => `${k}:${files[k]}`)
+    .join("\n");
 
-async function fetchWithToken(path: string, token: string, options?: RequestInit) {
-  const res = await fetch(`${API_URL}${path}`, {
-    headers: { Authorization: `Bearer ${token}` },
-    ...options,
-  });
-  if (!res.ok) throw new Error(`Failed to fetch ${path}`);
-  return res.json();
+  let hash = `hash-${combined.length}`;
+  if (typeof crypto !== "undefined" && crypto.subtle) {
+    const encoded = new TextEncoder().encode(combined);
+    const digest = await crypto.subtle.digest("SHA-256", encoded);
+    hash = Array.from(new Uint8Array(digest))
+      .map((b) => b.toString(16).padStart(2, "0"))
+      .join("");
+  }
+  return { files, hash };
 }
 
 export default function PolicyPage() {
-  const [versions, setVersions] = useState<any[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [token, setToken] = useState<string | null>(null);
-  const [fileContent, setFileContent] = useState("");
-  const [uploading, setUploading] = useState(false);
+  const { token } = useAuth();
+  const { t } = useLang();
+  const versionsQuery = usePolicyVersions(token);
+  const validateMutation = useValidatePolicy(token);
+  const activateMutation = useActivatePolicy(token);
 
-  useEffect(() => {
-    let mounted = true;
-    (async () => {
-      const { data } = await supabase.auth.getSession();
-      if (data?.session) {
-        setToken(data.session.access_token);
-        try {
-          const res = await fetchWithToken("/api/v1/policy/versions", data.session.access_token);
-          if (mounted && res.success) setVersions(res.data.items || []);
-        } catch (e) {
-          console.error("Failed to load policy versions", e);
-        }
-      }
-      setLoading(false);
-    })();
-    return () => { mounted = false; };
-  }, []);
+  const [selectedFiles, setSelectedFiles] = useState<FileList | null>(null);
+  const [validationState, setValidationState] = useState<{
+    valid: boolean;
+    errors: PolicyValidationError[];
+  } | null>(null);
+  const [confirmOpen, setConfirmOpen] = useState(false);
 
-  const handleUpload = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!token) return;
-    setUploading(true);
+  if (versionsQuery.isLoading) {
+    return <PageLoadingSkeleton rows={3} />;
+  }
+
+  if (versionsQuery.isError) {
+    return (
+      <div className="space-y-4">
+        <h1 className="text-2xl font-bold">{t("policy")}</h1>
+        <ErrorBanner
+          message={versionsQuery.error.message}
+          onRetry={() => versionsQuery.refetch()}
+        />
+      </div>
+    );
+  }
+
+  const versions = versionsQuery.data?.data?.items || [];
+
+  const handleValidate = async () => {
+    if (!selectedFiles || selectedFiles.length === 0) return;
     try {
-      const res = await fetchWithToken(
-        "/api/v1/policy/activate",
-        token,
-        {
-          method: "POST",
-          body: JSON.stringify({ files: {}, content_hash: "upload-" + Date.now() }),
-        },
-      );
-      if (res.success) {
-        alert("Policy activated successfully: " + JSON.stringify(res.data));
-        setFileContent("");
+      const { files } = await readCsvFiles(selectedFiles);
+      const res = await validateMutation.mutateAsync(files);
+      setValidationState({
+        valid: Boolean(res.data?.valid),
+        errors: res.data?.errors || [],
+      });
+      if (res.data?.valid) {
+        toaster.success("Policy validation passed");
       } else {
-        alert("Policy activation failed: " + JSON.stringify(res.data.errors || res.data));
+        toaster.error("Policy validation failed — see errors below");
       }
-    } catch (err: any) {
-      alert("Error: " + err.message);
-    } finally {
-      setUploading(false);
+    } catch (err) {
+      toaster.error(err instanceof Error ? err.message : t("error"));
     }
   };
 
-  if (loading) return <div className="p-4">Loading...</div>;
-  if (!token) return <div className="p-4">Please sign in.</div>;
+  const handleActivate = async () => {
+    setConfirmOpen(false);
+    if (!selectedFiles || selectedFiles.length === 0) return;
+    try {
+      const { files, hash } = await readCsvFiles(selectedFiles);
+      const res = await activateMutation.mutateAsync({
+        files,
+        content_hash: hash,
+      });
+      if (res.data?.activated) {
+        toaster.success(`Policy activated (${res.data.version || "updated"})`);
+      } else {
+        setValidationState({
+          valid: false,
+          errors: res.data?.errors || [],
+        });
+        toaster.error(res.data?.reason || "Activation failed");
+      }
+    } catch (err) {
+      toaster.error(err instanceof Error ? err.message : t("error"));
+    }
+  };
 
   return (
-    <div>
-      <h1 className="text-2xl font-bold mb-6">Policy Management</h1>
-      <div className="bg-white p-6 rounded border shadow-sm mb-6">
-        <h3 className="font-semibold mb-4">Upload Policy Update</h3>
-        <form onSubmit={handleUpload} className="space-y-4">
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-2">
-              Policy CSV Content
-            </label>
-            <textarea
-              value={fileContent}
-              onChange={(e) => setFileContent(e.target.value)}
-              placeholder="Paste CSV content for departments, fields, and rules..."
-              className="w-full p-3 border rounded font-mono text-sm h-48"
-            />
-          </div>
-          <button
-            type="submit"
-            disabled={uploading || !fileContent.trim()}
-            className={`w-full py-3 rounded font-medium ${
-              uploading || !fileContent.trim()
-                ? "bg-gray-400 text-gray-600 cursor-not-allowed"
-                : "bg-blue-600 text-white hover:bg-blue-700"
-            }`}
-          >
-            {uploading ? "Activating..." : "Validate & Activate"}
-          </button>
-        </form>
+    <div className="space-y-6">
+      <div>
+        <h1 className="text-2xl font-bold tracking-tight text-foreground">
+          {t("policy")} Management
+        </h1>
+        <p className="text-sm text-muted-foreground">
+          Validate and activate policy CSV bundles (departments.csv, fields.csv, rules.csv).
+        </p>
       </div>
-      <div className="bg-white p-6 rounded border shadow-sm">
-        <h3 className="font-semibold mb-4">Policy Version History</h3>
-        <div className="overflow-x-auto">
-          <table className="w-full border-collapse">
-            <thead>
-              <tr className="border-b text-left text-sm font-semibold text-gray-600">
-                <th className="pb-3">Version</th>
-                <th className="pb-3">Status</th>
-                <th className="pb-3">Activated At</th>
-                <th className="pb-3 text-right">Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              {versions.length === 0 ? (
+
+      <StubNotice
+        title="Backend Activation Status"
+        message="POST /api/v1/policy/validate and /activate parse CSV contents on the server; full transactional persistence in policy/activation.py is partially stubbed."
+      />
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Upload & Validate Policy CSV Files</CardTitle>
+          <CardDescription>
+            Select one or more policy CSV files. Validation runs before activation is permitted.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div>
+            <Label htmlFor="policy-csv-input">Policy CSV Files</Label>
+            <input
+              id="policy-csv-input"
+              type="file"
+              accept=".csv,text/csv"
+              multiple
+              onChange={(e) => {
+                setSelectedFiles(e.target.files);
+                setValidationState(null);
+              }}
+              className="block w-full text-sm text-muted-foreground file:mr-4 file:rounded-md file:border file:border-border file:bg-muted file:px-4 file:py-2 file:text-xs file:font-semibold file:text-foreground hover:file:bg-secondary"
+            />
+            {selectedFiles && selectedFiles.length > 0 && (
+              <p className="mt-2 text-xs text-muted-foreground">
+                Selected:{" "}
+                {Array.from(selectedFiles)
+                  .map((f) => f.name)
+                  .join(", ")}
+              </p>
+            )}
+          </div>
+
+          {validationState && (
+            <div
+              className={`rounded-lg border p-3 text-xs ${
+                validationState.valid
+                  ? "border-emerald-200 bg-emerald-50 text-emerald-900"
+                  : "border-red-200 bg-red-50 text-red-900"
+              }`}
+            >
+              <p className="font-semibold">
+                {validationState.valid
+                  ? "Validation succeeded — ready to activate."
+                  : "Validation rejected:"}
+              </p>
+              {validationState.errors.length > 0 && (
+                <ul className="mt-1.5 list-disc space-y-1 pl-4">
+                  {validationState.errors.map((err, i) => (
+                    <li key={i}>
+                      <span className="font-mono">{err.file}</span> (line {err.line}):{" "}
+                      {err.reason}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+
+          <div className="flex flex-wrap gap-3">
+            <Button
+              variant="outline"
+              onClick={handleValidate}
+              disabled={!selectedFiles?.length || validateMutation.isPending}
+            >
+              {validateMutation.isPending ? t("loading") : "Validate"}
+            </Button>
+            <Button
+              onClick={() => setConfirmOpen(true)}
+              disabled={
+                !selectedFiles?.length ||
+                !validationState?.valid ||
+                activateMutation.isPending
+              }
+            >
+              {activateMutation.isPending ? t("loading") : "Activate"}
+            </Button>
+          </div>
+        </CardContent>
+      </Card>
+
+      {versions.length === 0 ? (
+        <EmptyState
+          title="No policy versions recorded"
+          description="Activated policy snapshots from /api/v1/policy/versions will appear here."
+        />
+      ) : (
+        <div className="card overflow-hidden">
+          <div tabIndex={0} role="region" aria-label="Policy version history" className="overflow-x-auto">
+            <table className="w-full border-collapse text-left text-sm">
+              <thead className="border-b border-border bg-muted/60 text-xs font-semibold uppercase text-muted-foreground">
                 <tr>
-                  <td colSpan={4} className="p-4 text-center text-gray-500">
-                    No policy versions found.
-                  </td>
+                  <th scope="col" className="px-4 py-3">Version</th>
+                  <th scope="col" className="px-4 py-3">Status</th>
+                  <th scope="col" className="px-4 py-3">Content Hash</th>
+                  <th scope="col" className="px-4 py-3">Activated At</th>
                 </tr>
-              ) : (
-                versions.map((v: any) => (
-                  <tr key={v.version_label} className="border-b hover:bg-gray-50">
-                    <td className="p-3 font-mono">{v.version_label}</td>
-                    <td className="p-3">
-                      <span className={`px-2 py-1 rounded text-xs font-medium ${
-                        v.status === "active"
-                          ? "bg-green-100 text-green-800"
-                          : "bg-gray-100 text-gray-800"
-                      }`}>
-                        {v.status}
-                      </span>
+              </thead>
+              <tbody className="divide-y divide-border">
+                {versions.map((v) => (
+                  <tr key={v.version_label}>
+                    <td className="px-4 py-3 font-mono font-semibold">{v.version_label}</td>
+                    <td className="px-4 py-3 uppercase text-xs font-semibold">{v.status}</td>
+                    <td className="px-4 py-3 font-mono text-xs text-muted-foreground">
+                      {v.content_hash}
                     </td>
-                    <td className="p-3">{v.activated_at || "N/A"}</td>
-                    <td className="p-3 text-right">
-                      <button className="text-blue-600 underline text-sm">View</button>
+                    <td className="px-4 py-3 text-muted-foreground">
+                      {v.activated_at ? new Date(v.activated_at).toLocaleString() : "—"}
                     </td>
                   </tr>
-                ))
-              )}
-            </tbody>
-          </table>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </div>
-      </div>
+      )}
+
+      <ConfirmDialog
+        open={confirmOpen}
+        title="Activate Policy Bundle?"
+        description="Activating a policy snapshot re-evaluates open grievances against the new rules."
+        confirmLabel="Activate"
+        loading={activateMutation.isPending}
+        onConfirm={handleActivate}
+        onCancel={() => setConfirmOpen(false)}
+      />
     </div>
   );
 }

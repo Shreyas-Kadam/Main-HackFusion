@@ -5,7 +5,6 @@ Compares image hashes to detect reused photos across different grievances.
 
 from __future__ import annotations
 
-import hashlib
 from io import BytesIO
 
 from PIL import Image
@@ -28,4 +27,4 @@ def hamming_distance(hash1: str, hash2: str) -> int:
     """Hamming distance between two hex fingerprints."""
     n1 = int(hash1, 16)
     n2 = int(hash2, 16)
-    return bin(n1 ^ n2).count("1")
+    return (n1 ^ n2).bit_count()

@@ -10,6 +10,7 @@ async def process_workflow_job(*, job_id: str) -> dict:
     """Process a pending workflow job from the workflow_jobs table."""
     async for session in get_db_session():
         from sqlalchemy import select
+
         from app.models.grievance import WorkflowJob
 
         result = await session.execute(select(WorkflowJob).where(WorkflowJob.id == job_id))
@@ -25,7 +26,6 @@ async def process_workflow_job(*, job_id: str) -> dict:
 async def enqueue_workflow(*, grievance_id: str, thread_id: str) -> str:
     """Enqueue a new workflow job."""
     async for session in get_db_session():
-        from sqlalchemy import select
         from app.models.grievance import WorkflowJob
 
         job = WorkflowJob(grievance_id=grievance_id, thread_id=thread_id, status="QUEUED")

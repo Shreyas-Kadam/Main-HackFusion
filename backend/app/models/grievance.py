@@ -19,6 +19,7 @@ if TYPE_CHECKING:
     from app.models.incident import Incident
     from app.models.intake import IntakeSession
     from app.models.notification import Notification
+    from app.models.recurrence import Reminder
     from app.models.review import HumanReview
     from app.models.user import CitizenProfile, Department, OfficerProfile
 
@@ -231,12 +232,12 @@ class Grievance(Base):
     ai_execution_records: Mapped[list[AiExecutionRecord]] = relationship(
         back_populates="grievance",
     )
-    intake_sessions: Mapped[list["IntakeSession"]] = relationship(back_populates="grievance")
-    reminders: Mapped[list["Reminder"]] = relationship(back_populates="grievance")
-    repair_evidence: Mapped[list["RepairEvidence"]] = relationship(back_populates="grievance")
-    tasks: Mapped[list["GrievanceTask"]] = relationship(back_populates="grievance")
-    deadlines: Mapped[list["GrievanceDeadline"]] = relationship(back_populates="grievance")
-    policy_evaluations: Mapped[list["PolicyEvaluation"]] = relationship(back_populates="grievance")
+    intake_sessions: Mapped[list[IntakeSession]] = relationship(back_populates="grievance")
+    reminders: Mapped[list[Reminder]] = relationship(back_populates="grievance")
+    repair_evidence: Mapped[list[RepairEvidence]] = relationship(back_populates="grievance")
+    tasks: Mapped[list[GrievanceTask]] = relationship(back_populates="grievance")
+    deadlines: Mapped[list[GrievanceDeadline]] = relationship(back_populates="grievance")
+    policy_evaluations: Mapped[list[PolicyEvaluation]] = relationship(back_populates="grievance")
 
 
 class GrievanceEmbedding(Base):
@@ -679,7 +680,7 @@ class RepairEvidence(Base):
         sa.ForeignKey("grievances.id", ondelete="CASCADE"),
         nullable=False,
     )
-    grievance: Mapped["Grievance"] = relationship(back_populates="repair_evidence")
+    grievance: Mapped[Grievance] = relationship(back_populates="repair_evidence")
     photo_before_url: Mapped[str | None] = mapped_column(sa.Text(), nullable=True)
     photo_after_url: Mapped[str | None] = mapped_column(sa.Text(), nullable=True)
     fingerprint_before: Mapped[str | None] = mapped_column(sa.Text(), nullable=True)
@@ -736,7 +737,7 @@ class GrievanceTask(Base):
         sa.ForeignKey("grievances.id", ondelete="CASCADE"),
         nullable=False,
     )
-    grievance: Mapped["Grievance"] = relationship(back_populates="tasks")
+    grievance: Mapped[Grievance] = relationship(back_populates="tasks")
     department_id: Mapped[uuid.UUID] = mapped_column(
         postgresql.UUID(as_uuid=True),
         sa.ForeignKey("departments.id", ondelete="RESTRICT"),
@@ -855,7 +856,7 @@ class GrievanceDeadline(Base):
         sa.ForeignKey("grievances.id", ondelete="CASCADE"),
         nullable=False,
     )
-    grievance: Mapped["Grievance"] = relationship(back_populates="deadlines")
+    grievance: Mapped[Grievance] = relationship(back_populates="deadlines")
     deadline_type: Mapped[str] = mapped_column(sa.Text(), nullable=False)
     due_at: Mapped[datetime] = mapped_column(
         sa.DateTime(timezone=True), nullable=False
@@ -1015,7 +1016,7 @@ class PolicyEvaluation(Base):
         sa.ForeignKey("grievances.id", ondelete="CASCADE"),
         nullable=False,
     )
-    grievance: Mapped["Grievance"] = relationship(back_populates="policy_evaluations")
+    grievance: Mapped[Grievance] = relationship(back_populates="policy_evaluations")
     policy_version_id: Mapped[uuid.UUID] = mapped_column(
         postgresql.UUID(as_uuid=True),
         sa.ForeignKey("policy_versions.id", ondelete="CASCADE"),

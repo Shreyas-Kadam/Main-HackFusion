@@ -24,6 +24,7 @@ from app.schemas.grievance import (
 )
 
 __all__ = [
+    "AssignmentRequest",
     "CursorPage",
     "ErrorResponse",
     "GrievanceCreate",
@@ -36,8 +37,7 @@ __all__ = [
     "PhoneVerificationStart",
     "PhoneVerificationVerify",
     "RequestMeta",
+    "StatusUpdateRequest",
     "SuccessResponse",
     "UserProfile",
-    "AssignmentRequest",
-    "StatusUpdateRequest",
 ]

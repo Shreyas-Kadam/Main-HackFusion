@@ -29,7 +29,7 @@ class LangfuseClient:
                     secret_key=self.settings.langfuse_secret_key,
                     host=self.settings.langfuse_base_url or None,
                 )
-            except Exception:
+            except (ImportError, OSError, RuntimeError, ValueError, TypeError):
                 self._enabled = False
         return self._client
 
@@ -66,11 +66,9 @@ class LangfuseClient:
         payload: dict | None = None,
     ) -> None:
         """Record an event in a trace."""
-        pass
 
     def flush(self) -> None:
         """Flush pending traces to Langfuse."""
-        pass
 
 
 # Module-level singleton

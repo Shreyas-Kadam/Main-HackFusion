@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 import sqlalchemy as sa
 from sqlalchemy.dialects import postgresql
@@ -14,7 +14,6 @@ from app.database.session import Base
 
 if TYPE_CHECKING:
     from app.models.grievance import Grievance
-    from app.models.user import Profile
 
 
 class Reminder(Base):

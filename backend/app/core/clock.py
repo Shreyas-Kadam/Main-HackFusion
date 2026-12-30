@@ -8,7 +8,7 @@ real UTC time is used.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from app.config.settings import get_settings
 from app.database.session import get_db_session
@@ -23,27 +23,21 @@ def now() -> datetime:
     """
     settings = get_settings()
     if not settings.demo_clock:
-        return datetime.now(timezone.utc)
+        return datetime.now(UTC)
 
     # In demo mode we read the override row from the database.  The row is a
     # singleton (id = 1).  If it is missing or has no fixed_now, fall back to
     # real time so the app never blocks waiting for setup.
-    try:
-        # Use a short-lived session just for the clock read.
-        # This is a synchronous helper used by sync graph code; the session
-        # factory is async, so we run it via anyio-compatible path below.
-        pass
-    except Exception:
-        return datetime.now(timezone.utc)
-
-    return datetime.now(timezone.utc)
+    # This synchronous helper falls back to real UTC time because the session
+    # factory is async; async callers should use async_now().
+    return datetime.now(UTC)
 
 
 async def async_now() -> datetime:
     """Async variant that reads the demo clock override from the database."""
     settings = get_settings()
     if not settings.demo_clock:
-        return datetime.now(timezone.utc)
+        return datetime.now(UTC)
 
     async for session in get_db_session():
         from sqlalchemy import select
@@ -54,7 +48,7 @@ async def async_now() -> datetime:
             return row.fixed_now
         break
 
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 async def set_demo_clock(offset_seconds: int, fixed_now: datetime | None, updated_by_profile_id) -> None:

@@ -6,8 +6,7 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.clock import async_now
-from app.core.idempotency import idempotent
+from app.core.idempotency import get_stored_result, idempotent
 from app.graph.runner import run_intake_turn
 from app.models.intake import IntakeSession
 from app.repositories.intake import (
@@ -17,8 +16,8 @@ from app.repositories.intake import (
     mark_intake_confirmed,
     update_intake_draft,
 )
-from app.repositories.user import get_citizen_profile
-from app.services.grievance import submit_grievance as svc_submit_grievance
+from app.schemas.grievance import GrievanceCreate
+from app.services.grievance import submit_grievance
 
 
 async def create_intake_session_service(
@@ -54,7 +53,6 @@ async def process_intake_message(
     if intake.citizen_id != citizen_id:
         raise ValueError("not_your_intake_session")
 
-    # Run through the LLM-based intake turn
     output = await run_intake_turn(
         {
             "text": text,
@@ -63,7 +61,6 @@ async def process_intake_message(
         }
     )
 
-    # Update the draft with extracted fields
     draft_payload = dict(intake.draft_payload or {})
     draft_payload["extracted"] = output
     draft_payload["raw_text"] = text
@@ -88,33 +85,49 @@ async def confirm_intake_session(
     intake_id: UUID,
     citizen_id: UUID,
     idempotency_key: str,
+    category_id: str | None = None,
+    taluka: str | None = None,
+    locality: str | None = None,
+    original_text: str | None = None,
 ) -> dict:
     """Confirm an intake session and create a grievance.
 
     Uses idempotency key so retries return the same grievance.
+    Accepts the citizen's edited category_id, taluka, locality and text.
     """
     intake = await get_intake_session(session, intake_id)
     if intake is None:
         raise ValueError("intake_session_not_found")
     if intake.citizen_id != citizen_id:
         raise ValueError("not_your_intake_session")
+
+    cached = await get_stored_result("intake:confirm", idempotency_key)
+    if (
+        cached is not None
+        and intake.status == "CONFIRMED"
+        and str(intake.grievance_id) == cached.get("id")
+    ):
+        return cached
+
     if intake.status != "DRAFT":
         raise ValueError("intake_not_in_draft")
 
     extracted = intake.draft_payload.get("extracted", {})
+    extracted_location = extracted.get("location", {}) if isinstance(extracted, dict) else {}
+
+    text = original_text or intake.raw_text or intake.transcript_text or ""
+
+    payload = GrievanceCreate(
+        idempotency_key=idempotency_key,
+        category_id=category_id if category_id is not None else extracted.get("category_id"),
+        original_text=text,
+        original_language=intake.language or "en",
+        taluka=taluka if taluka is not None else extracted_location.get("taluka"),
+        locality=locality if locality is not None else extracted_location.get("locality"),
+    )
 
     async def _create() -> dict:
-        from app.schemas.grievance import GrievanceCreate
-
-        payload = GrievanceCreate(
-            idempotency_key=idempotency_key,
-            category_id=extracted.get("category_id"),
-            original_text=intake.raw_text or intake.transcript_text or "",
-            original_language=intake.language or language,
-            taluka=intake.draft_payload.get("location", {}).get("taluka"),
-            locality=intake.draft_payload.get("location", {}).get("locality"),
-        )
-        grievance = await svc_submit_grievance(
+        grievance = await submit_grievance(
             session,
             citizen_id=citizen_id,
             payload=payload,

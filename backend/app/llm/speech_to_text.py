@@ -42,7 +42,7 @@ async def transcribe_audio(audio_bytes: bytes, filename: str | None = None) -> d
             "detected_language": "en",  # Whisper returns language in some responses
             "provider": "groq",
         }
-    except Exception:
+    except (ImportError, OSError, RuntimeError, ValueError, TypeError, AttributeError):
         # Fallback to mock
         return {
             "transcript": "",

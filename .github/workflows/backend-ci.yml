@@ -19,6 +19,31 @@ jobs:
       run:
         working-directory: backend
 
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: hackfusion_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d hackfusion_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      DATABASE_URL: postgresql+asyncpg://postgres:postgres@localhost:5432/hackfusion_test
+      TEST_DATABASE_URL: postgresql+asyncpg://postgres:postgres@localhost:5432/hackfusion_test
+      APP_ENV: development
+      DEMO_MODE: "true"
+      LLM_MODE: mock
+      SUPABASE_URL: ""
+      SUPABASE_JWKS_URL: ""
+      SUPABASE_SERVICE_ROLE_KEY: ""
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -38,5 +63,45 @@ jobs:
       - name: Run Ruff lint check
         run: uv run ruff check .
 
+      - name: Prepare isolated test PostgreSQL schema and seed data
+        run: |
+          uv run python - <<'EOF'
+          import psycopg
+
+          with psycopg.connect("postgresql://postgres:postgres@localhost:5432/hackfusion_test") as conn:
+              with conn.cursor() as cur:
+                  cur.execute("CREATE SCHEMA IF NOT EXISTS auth;")
+                  cur.execute(
+                      """
+                      CREATE TABLE IF NOT EXISTS auth.users (
+                          id uuid PRIMARY KEY,
+                          email text,
+                          created_at timestamptz DEFAULT now()
+                      );
+                      """
+                  )
+                  cur.execute(
+                      """
+                      INSERT INTO auth.users (id, email) VALUES
+                          ('00000000-0000-0000-0000-000000000001', 'citizen@demo.in'),
+                          ('00000000-0000-0000-0000-000000000002', 'officer@demo.in'),
+                          ('00000000-0000-0000-0000-000000000003', 'senior@demo.in'),
+                          ('00000000-0000-0000-0000-000000000004', 'admin@demo.in')
+                      ON CONFLICT (id) DO NOTHING;
+                      """
+                  )
+          EOF
+          uv run alembic upgrade head
+          uv run python -m scripts.seed_categories
+          uv run python - <<'EOF'
+          import psycopg
+
+          with psycopg.connect("postgresql://postgres:postgres@localhost:5432/hackfusion_test") as conn:
+              with conn.cursor() as cur:
+                  cur.execute(
+                      "INSERT INTO app_clock (id, offset_seconds) VALUES (1, 0) ON CONFLICT (id) DO NOTHING;"
+                  )
+          EOF
+
       - name: Run Pytest
-        run: uv run pytest
+        run: uv run pytest -v
