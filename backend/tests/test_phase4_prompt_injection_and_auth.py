@@ -21,7 +21,7 @@ from app.llm.safety import (
     scan_untrusted_inputs,
 )
 from app.models.grievance import Grievance
-from app.models.user import Department, OfficerProfile, Profile
+from app.models.user import CitizenProfile, Department, OfficerProfile, Profile
 from app.policy.authorize import authorize
 from app.tools.assignment import AssignDepartmentInput, assign_department_handler
 from app.tools.escalation import EscalateInput, escalate_handler
@@ -207,10 +207,12 @@ async def test_real_server_side_authorization_blocks_direct_and_agent_bypass(
         off_a_id = uuid4()
         off_b_id = uuid4()
         admin_id = uuid4()
-        dept_a = Department(code="DA", name="Dept A")
-        dept_b = Department(code="DB", name="Dept B")
+        dept_a = Department(code=f"DA-{uuid4().hex[:6]}", name="Dept A")
+        dept_b = Department(code=f"DB-{uuid4().hex[:6]}", name="Dept B")
         session.add_all([dept_a, dept_b])
         await session.flush()
+        dept_a_id = dept_a.id
+        dept_b_id = dept_b.id
 
         for uid, email in (
             (cit_id, "cit@x.in"),
@@ -229,39 +231,55 @@ async def test_real_server_side_authorization_blocks_direct_and_agent_bypass(
         session.add_all(
             [
                 Profile(id=cit_id, email="cit@x.in", role="citizen", email_verified_at=now),
+                CitizenProfile(
+                    id=cit_id,
+                    profile_id=cit_id,
+                    phone_e164="+919888888901",
+                    phone_verified_at=now,
+                    preferred_language="en",
+                ),
                 Profile(id=other_cit_id, email="cit2@x.in", role="citizen", email_verified_at=now),
+                CitizenProfile(
+                    id=other_cit_id,
+                    profile_id=other_cit_id,
+                    phone_e164="+919888888902",
+                    phone_verified_at=now,
+                    preferred_language="en",
+                ),
                 Profile(id=off_a_id, email="offa@x.in", role="officer", email_verified_at=now),
                 Profile(id=off_b_id, email="offb@x.in", role="officer", email_verified_at=now),
                 Profile(id=admin_id, email="adm@x.in", role="admin", email_verified_at=now),
                 OfficerProfile(
                     profile_id=off_a_id,
-                    department_id=dept_a.id,
+                    department_id=dept_a_id,
                     officer_level="duty",
                     can_review_sensitive=False,
                 ),
                 OfficerProfile(
                     profile_id=off_b_id,
-                    department_id=dept_b.id,
+                    department_id=dept_b_id,
                     officer_level="duty",
                     can_review_sensitive=False,
                 ),
             ]
         )
+        g_normal_id = uuid4()
+        g_sensitive_id = uuid4()
         g_normal = Grievance(
-            id=uuid4(),
+            id=g_normal_id,
             tracking_no="HF-AUTH-1",
             citizen_id=cit_id,
-            current_department_id=dept_a.id,
+            current_department_id=dept_a_id,
             original_text="Water leak",
             sensitive=False,
             status="SUBMITTED",
             submitted_at=now,
         )
         g_sensitive = Grievance(
-            id=uuid4(),
+            id=g_sensitive_id,
             tracking_no="HF-AUTH-2",
             citizen_id=cit_id,
-            current_department_id=dept_a.id,
+            current_department_id=dept_a_id,
             original_text="Sensitive case",
             sensitive=True,
             status="SUBMITTED",
@@ -285,7 +303,7 @@ async def test_real_server_side_authorization_blocks_direct_and_agent_bypass(
                 actor_type="citizen",
                 actor_id=str(other_cit_id),
                 action="confirm_intake",
-                grievance_id=str(g_normal.id),
+                grievance_id=str(g_normal_id),
                 db=session,
             )
 
@@ -293,8 +311,8 @@ async def test_real_server_side_authorization_blocks_direct_and_agent_bypass(
         with pytest.raises(PermissionError, match="outside_officer_department_scope"):
             await assign_department_handler(
                 AssignDepartmentInput(
-                    grievance_id=str(g_normal.id),
-                    department_id=str(dept_a.id),
+                    grievance_id=str(g_normal_id),
+                    department_id=str(dept_a_id),
                     actor_id=str(off_b_id),
                 ),
                 actor_type="officer",
@@ -304,7 +322,7 @@ async def test_real_server_side_authorization_blocks_direct_and_agent_bypass(
         with pytest.raises(PermissionError, match="outside_officer_department_scope"):
             await escalate_handler(
                 EscalateInput(
-                    grievance_id=str(g_normal.id),
+                    grievance_id=str(g_normal_id),
                     trigger_key="sla",
                     actor_id=str(off_b_id),
                 ),
@@ -314,7 +332,7 @@ async def test_real_server_side_authorization_blocks_direct_and_agent_bypass(
 
         denied_action = await execute_action(
             action="assign_department",
-            grievance_id=str(g_normal.id),
+            grievance_id=str(g_normal_id),
             actor_type="officer",
             actor_id=str(off_b_id),
             db=session,
@@ -328,7 +346,7 @@ async def test_real_server_side_authorization_blocks_direct_and_agent_bypass(
                 actor_type="officer",
                 actor_id=str(off_a_id),
                 action="decide_sensitive_review",
-                grievance_id=str(g_sensitive.id),
+                grievance_id=str(g_sensitive_id),
                 db=session,
             )
 
@@ -336,8 +354,8 @@ async def test_real_server_side_authorization_blocks_direct_and_agent_bypass(
         ok_res = await execute_tool(
             "assign_department",
             {
-                "grievance_id": str(g_normal.id),
-                "department_id": str(dept_a.id),
+                "grievance_id": str(g_normal_id),
+                "department_id": str(dept_a_id),
                 "actor_id": str(off_a_id),
             },
             actor_type="officer",

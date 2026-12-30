@@ -12,8 +12,8 @@ from sqlalchemy import select, text
 from app.agents.rule_based.action import execute_action
 from app.graph.nodes import action_node, policy_gate_node, retrieval_node
 from app.graph.runner import run_grievance_workflow
-from app.models.grievance import Assignment, Grievance, PolicyVersion
-from app.models.user import Department, OfficerProfile, Profile
+from app.models.grievance import Assignment, Grievance, GrievanceCategory, PolicyVersion
+from app.models.user import CitizenProfile, Department, OfficerProfile, Profile
 from app.policy.activation import activate_policy_update, parse_policy_files
 from app.schemas.grievance import GrievanceCreate
 from app.services.grievance import submit_grievance
@@ -87,6 +87,13 @@ async def _seed_actors_and_grievance(factory, *, dept_code: str = "D001"):
                 role="citizen",
                 email_verified_at=now,
             ),
+            CitizenProfile(
+                id=citizen_id,
+                profile_id=citizen_id,
+                phone_e164=f"+9198{int(citizen_id.hex[:8], 16) % 100000000:08d}",
+                phone_verified_at=now,
+                preferred_language="en",
+            ),
             Profile(
                 id=officer_id,
                 email=f"o-{officer_id.hex[:6]}@demo.in",
@@ -106,7 +113,33 @@ async def _seed_actors_and_grievance(factory, *, dept_code: str = "D001"):
                 role="citizen",
                 email_verified_at=now,
             ),
+            CitizenProfile(
+                id=other_citizen_id,
+                profile_id=other_citizen_id,
+                phone_e164=f"+9197{int(other_citizen_id.hex[:8], 16) % 100000000:08d}",
+                phone_verified_at=now,
+                preferred_language="en",
+            ),
         ])
+        cat_c001 = (
+            await session.execute(
+                select(GrievanceCategory).where(GrievanceCategory.id == "C001")
+            )
+        ).scalar_one_or_none()
+        if cat_c001 is None:
+            session.add(
+                GrievanceCategory(
+                    id="C001",
+                    name="Road Repair",
+                    department_id=dept.id,
+                    sla_days=5,
+                    sensitive=False,
+                    identity_hiding=False,
+                    allow_auto_resolve=True,
+                )
+            )
+            await session.flush()
+
         grievance = Grievance(
             id=uuid4(),
             tracking_no=f"HF-TEST-{uuid4().hex[:8].upper()}",
@@ -116,8 +149,8 @@ async def _seed_actors_and_grievance(factory, *, dept_code: str = "D001"):
             original_language="en",
             taluka="Nanded",
             locality="Station Road",
-            status="NEW",
-            workflow_state="SUBMITTED",
+            status="SUBMITTED",
+            workflow_state="PENDING",
             current_department_id=dept.id,
             sensitive=False,
             idempotency_key=f"idem-{uuid4().hex}",
@@ -321,6 +354,33 @@ async def test_policy_activation_coexists_with_workflow_priority_sla(
             )
         )
         await session.commit()
+
+        dept_d001 = (
+            await session.execute(select(Department).where(Department.code == "D001"))
+        ).scalar_one_or_none()
+        if dept_d001 is None:
+            dept_d001 = Department(code="D001", name="Public Works")
+            session.add(dept_d001)
+            await session.flush()
+
+        cat_rr = (
+            await session.execute(
+                select(GrievanceCategory).where(GrievanceCategory.id == "road_repair")
+            )
+        ).scalar_one_or_none()
+        if cat_rr is None:
+            session.add(
+                GrievanceCategory(
+                    id="road_repair",
+                    name="Road Repair",
+                    department_id=dept_d001.id,
+                    sla_days=5,
+                    sensitive=False,
+                    identity_hiding=False,
+                    allow_auto_resolve=True,
+                )
+            )
+            await session.flush()
 
         parsed = await parse_policy_files(
             {

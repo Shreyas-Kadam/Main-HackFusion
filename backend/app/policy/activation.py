@@ -318,6 +318,9 @@ async def activate_policy_update(
                     },
                 )
             )
+            version_label = new_version.version_label
+            version_id = str(new_version.id)
+            saved_hash = new_version.content_hash
             await db.commit()
         except Exception:
             await db.rollback()
@@ -326,9 +329,9 @@ async def activate_policy_update(
         return {
             "activated": True,
             "already_active": False,
-            "version": new_version.version_label,
-            "version_id": str(new_version.id),
-            "content_hash": new_version.content_hash,
+            "version": version_label,
+            "version_id": version_id,
+            "content_hash": saved_hash,
             "actor_id": actor_id,
             "reevaluated_cases": reevaluated,
             "reason": "policy activated successfully",

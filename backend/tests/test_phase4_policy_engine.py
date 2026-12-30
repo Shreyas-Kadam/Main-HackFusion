@@ -20,7 +20,7 @@ from app.models.grievance import (
     PolicyVersion,
     WorkOrder,
 )
-from app.models.user import Department, Profile
+from app.models.user import CitizenProfile, Department, Profile
 from app.policy.activation import (
     activate_policy_update,
     parse_policy_files,
@@ -138,25 +138,45 @@ async def test_policy_activation_lifecycle_idempotency_rollback_and_reevaluation
             [
                 Profile(id=admin_id, email="admin@demo.in", role="admin", email_verified_at=now),
                 Profile(id=citizen_id, email="citizen@demo.in", role="citizen", email_verified_at=now),
+                CitizenProfile(
+                    id=citizen_id,
+                    profile_id=citizen_id,
+                    phone_e164="+919999999001",
+                    phone_verified_at=now,
+                    preferred_language="en",
+                ),
             ]
         )
-        dept = Department(code="D001", name="Public Works")
-        session.add(dept)
-        await session.flush()
+        dept = (
+            await session.execute(select(Department).where(Department.code == "D001"))
+        ).scalar_one_or_none()
+        if dept is None:
+            dept = Department(code="D001", name="Public Works")
+            session.add(dept)
+            await session.flush()
 
-        session.add(
-            GrievanceCategory(
-                id="road_repair",
-                name="Road Repair",
-                department_id=dept.id,
-                sla_days=5,
-                sensitive=False,
-                identity_hiding=False,
-                allow_auto_resolve=True,
+        cat_rr = (
+            await session.execute(
+                select(GrievanceCategory).where(GrievanceCategory.id == "road_repair")
             )
-        )
+        ).scalar_one_or_none()
+        if cat_rr is None:
+            session.add(
+                GrievanceCategory(
+                    id="road_repair",
+                    name="Road Repair",
+                    department_id=dept.id,
+                    sla_days=5,
+                    sensitive=False,
+                    identity_hiding=False,
+                    allow_auto_resolve=True,
+                )
+            )
+            await session.flush()
+        open_g_id = uuid4()
+        closed_g_id = uuid4()
         open_g = Grievance(
-            id=uuid4(),
+            id=open_g_id,
             tracking_no="HF-OPEN-1",
             citizen_id=citizen_id,
             category_id="road_repair",
@@ -167,13 +187,13 @@ async def test_policy_activation_lifecycle_idempotency_rollback_and_reevaluation
             submitted_at=now,
         )
         old_wo = WorkOrder(
-            grievance_id=open_g.id,
+            grievance_id=open_g_id,
             department_id=dept.id,
             status="CREATED",
             instructions="Initial D001 assignment",
         )
         closed_g = Grievance(
-            id=uuid4(),
+            id=closed_g_id,
             tracking_no="HF-CLOSED-1",
             citizen_id=citizen_id,
             category_id="road_repair",
@@ -185,28 +205,35 @@ async def test_policy_activation_lifecycle_idempotency_rollback_and_reevaluation
         session.add_all([open_g, old_wo, closed_g])
         await session.commit()
 
+        existing_versions = (await session.execute(select(PolicyVersion))).scalars().all()
+        base_ver_num = max(
+            (int(v.version_label[1:]) for v in existing_versions if v.version_label.startswith("V") and v.version_label[1:].isdigit()),
+            default=0,
+        )
+
         # V1 activation
         p1 = await parse_policy_files(_valid_bundle(dept_code="D001", sla_days=5))
         r1 = await activate_policy_update(p1, actor_id=str(admin_id), db=session)
         assert r1["activated"] is True
-        assert r1["version"] == "V1"
+        assert r1["version"] == f"V{base_ver_num + 1}"
         assert r1["reevaluated_cases"] == 1  # only open case
 
         # Duplicate identical content -> already active
         r1_dup = await activate_policy_update(p1, actor_id=str(admin_id), db=session)
         assert r1_dup["already_active"] is True
-        assert r1_dup["version"] == "V1"
+        assert r1_dup["version"] == r1["version"]
 
-        # V2 activation with new department D021 and sla_days=4
-        p2 = await parse_policy_files(_valid_bundle(dept_code="D021", dept_name="Road Cell", sla_days=4))
+        # V2 activation with new department and sla_days=4
+        alt_dept_code = f"D{uuid4().hex[:5].upper()}"
+        p2 = await parse_policy_files(_valid_bundle(dept_code=alt_dept_code, dept_name="Road Cell", sla_days=4))
         r2 = await activate_policy_update(p2, actor_id=str(admin_id), db=session)
         assert r2["activated"] is True
-        assert r2["version"] == "V2"
+        assert r2["version"] == f"V{base_ver_num + 2}"
 
         # Failed V3 preserves V2 active
         bad_p3 = await parse_policy_files(
             {
-                "departments.csv": "code,name\nD021,Road Cell\n",
+                "departments.csv": f"code,name\n{alt_dept_code},Road Cell\n",
                 "fields.csv": "category_id,field_name\n",
                 "rules.csv": "rule_id,category_id,department_code\nR1,road_repair,D999\n",
             }
@@ -215,13 +242,13 @@ async def test_policy_activation_lifecycle_idempotency_rollback_and_reevaluation
         assert r3_bad["activated"] is False
 
         # Valid V3
-        p3 = await parse_policy_files(_valid_bundle(dept_code="D021", dept_name="Road Cell", sla_days=2, extra_field="access_blocked"))
+        p3 = await parse_policy_files(_valid_bundle(dept_code=alt_dept_code, dept_name="Road Cell", sla_days=2, extra_field="access_blocked"))
         r3 = await activate_policy_update(p3, actor_id=str(admin_id), db=session)
-        assert r3["version"] == "V3"
+        assert r3["version"] == f"V{base_ver_num + 3}"
 
         # Policy propagation in effective_policy() and check_answers()
         eff = await effective_policy(category_id="road_repair", taluka="Nanded", db=session)
-        assert eff["policy_version"] == "V3"
+        assert eff["policy_version"] == r3["version"]
         assert eff["sla_days"] == 2
 
         missing, _invalid = await check_answers(category_id="road_repair", answers={"landmark": "Gate"}, db=session)
@@ -229,10 +256,10 @@ async def test_policy_activation_lifecycle_idempotency_rollback_and_reevaluation
 
         # Open-case PolicyEvaluation history has V1, V2, V3; closed case has 0
         evals_open = (
-            await session.execute(select(PolicyEvaluation).where(PolicyEvaluation.grievance_id == open_g.id))
+            await session.execute(select(PolicyEvaluation).where(PolicyEvaluation.grievance_id == open_g_id))
         ).scalars().all()
         evals_closed = (
-            await session.execute(select(PolicyEvaluation).where(PolicyEvaluation.grievance_id == closed_g.id))
+            await session.execute(select(PolicyEvaluation).where(PolicyEvaluation.grievance_id == closed_g_id))
         ).scalars().all()
         assert len(evals_open) == 3
         assert len(evals_closed) == 0
@@ -240,14 +267,14 @@ async def test_policy_activation_lifecycle_idempotency_rollback_and_reevaluation
         versions = (await session.execute(select(PolicyVersion))).scalars().all()
         active_versions = [v for v in versions if v.status == "active"]
         assert len(active_versions) == 1
-        assert active_versions[0].version_label == "V3"
+        assert active_versions[0].version_label == r3["version"]
 
-        # Old D001 work order received stop notice and D021 received a new work order
+        # Old D001 work order received stop notice and new dept received a new work order
         work_orders = (
-            await session.execute(select(WorkOrder).where(WorkOrder.grievance_id == open_g.id))
+            await session.execute(select(WorkOrder).where(WorkOrder.grievance_id == open_g_id))
         ).scalars().all()
         assert any(w.status == "STOPPED" and "Stop notice" in (w.instructions or "") for w in work_orders)
-        assert any(w.status == "CREATED" and "V2" in (w.instructions or "") for w in work_orders)
+        assert any(w.status == "CREATED" and r2["version"] in (w.instructions or "") for w in work_orders)
 
         # Simulated commit failure mid-activation invokes db.rollback() cleanly
         orig_commit = session.commit
@@ -289,8 +316,41 @@ async def test_concurrent_activation_and_api_authorization(isolated_test_environ
             [
                 Profile(id=admin_id, email="admin@demo.in", role="admin", email_verified_at=now),
                 Profile(id=citizen_id, email="citizen@demo.in", role="citizen", email_verified_at=now),
+                CitizenProfile(
+                    id=citizen_id,
+                    profile_id=citizen_id,
+                    phone_e164="+919999999001",
+                    phone_verified_at=now,
+                    preferred_language="en",
+                ),
             ]
         )
+        dept_d001 = (
+            await session.execute(select(Department).where(Department.code == "D001"))
+        ).scalar_one_or_none()
+        if dept_d001 is None:
+            dept_d001 = Department(code="D001", name="Public Works")
+            session.add(dept_d001)
+            await session.flush()
+
+        cat_rr = (
+            await session.execute(
+                select(GrievanceCategory).where(GrievanceCategory.id == "road_repair")
+            )
+        ).scalar_one_or_none()
+        if cat_rr is None:
+            session.add(
+                GrievanceCategory(
+                    id="road_repair",
+                    name="Road Repair",
+                    department_id=dept_d001.id,
+                    sla_days=5,
+                    sensitive=False,
+                    identity_hiding=False,
+                    allow_auto_resolve=True,
+                )
+            )
+            await session.flush()
         await session.commit()
 
     # Unauthorized activation via API (citizen token) -> 403
