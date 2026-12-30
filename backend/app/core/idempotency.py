@@ -7,7 +7,7 @@ and any other retry-sensitive command.
 
 from __future__ import annotations
 
-import asyncio
+import inspect
 from collections.abc import Callable
 from typing import Any
 
@@ -54,7 +54,7 @@ async def idempotent[T](
                 await session.flush()
 
             try:
-                if asyncio.iscoroutinefunction(run):
+                if inspect.iscoroutinefunction(run):
                     result_value = await run()
                 else:
                     result_value = run()
@@ -71,7 +71,7 @@ async def idempotent[T](
             break
     except (SQLAlchemyError, RuntimeError, OSError):
         # Database unavailable — execute without idempotency caching
-        if asyncio.iscoroutinefunction(run):
+        if inspect.iscoroutinefunction(run):
             return await run()
         return run()
 

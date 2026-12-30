@@ -47,9 +47,13 @@ async def join_room(sid, data):
     from app.realtime.rooms import join_room as join_room_fn
 
     profile = await sio.get_session(sid)
-    room = data.get("room")
+    room = data.get("room") if isinstance(data, dict) else None
     if room and profile:
-        await join_room_fn(sid, room, profile)
+        allowed = await join_room_fn(sid, room, profile)
+        if allowed:
+            await sio.enter_room(sid, room)
+        return {"ok": allowed, "room": room}
+    return {"ok": False, "room": room}
 
 
 @sio.event

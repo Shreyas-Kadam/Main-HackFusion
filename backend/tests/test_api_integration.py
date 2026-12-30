@@ -267,10 +267,10 @@ def test_work_order_creation():
 
 
 def test_review_queue():
-    """GET /api/v1/reviews should list review requests."""
+    """GET /api/v1/reviews should list review requests for authorised officers."""
     response = client.get(
         "/api/v1/reviews",
-        headers={"Authorization": "Bearer mock-dev-token"},
+        headers={"Authorization": "Bearer mock-officer-token"},
     )
     assert response.status_code == 200
     data = response.json()
