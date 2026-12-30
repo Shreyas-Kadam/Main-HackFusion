@@ -253,7 +253,7 @@ def test_work_order_creation():
 
     response = client.post(
         "/api/v1/work-orders",
-        headers={"Authorization": "Bearer mock-dev-token"},
+        headers={"Authorization": "Bearer mock-admin-token"},
         json={
             "grievance_id": grievance_id,
             "department_id": dept_id,
