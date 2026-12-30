@@ -48,6 +48,12 @@ def upgrade() -> None:
             nullable=False,
         ),
         sa.Column("completed_at", sa.DateTime(timezone=True), nullable=True),
+        sa.Column(
+            "updated_at",
+            sa.DateTime(timezone=True),
+            server_default=sa.func.now(),
+            nullable=False,
+        ),
         sa.PrimaryKeyConstraint("id", name="pk_scheduled_job_runs"),
         sa.UniqueConstraint("execution_key", name="uq_scheduled_job_runs_execution_key"),
     )
