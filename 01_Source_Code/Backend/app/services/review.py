@@ -8,8 +8,11 @@ from uuid import UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.review import HumanReview
+from app.repositories.grievance import get_grievance_by_id
 from app.repositories.review import create_human_review
+from app.repositories.user import get_citizen_profile
 from app.services.audit import write_audit
+from app.services.notification import create_notification
 
 
 async def create_review_request(
@@ -83,5 +86,29 @@ async def decide_review(
         entity_id=str(review_id),
         reason=decision_notes or f"Review {decision}",
     )
+
+    if decision == "INFO_REQUESTED":
+        grievance = await get_grievance_by_id(session, review.grievance_id)
+        if grievance is not None:
+            citizen = await get_citizen_profile(session, grievance.citizen_id)
+            recipient_profile_id = (
+                citizen.profile_id if citizen is not None else grievance.citizen_id
+            )
+            body = "An officer has requested additional information on your grievance."
+            if not grievance.sensitive and decision_notes:
+                body = f"{body} Note: {decision_notes}"
+            await create_notification(
+                session,
+                recipient_profile_id=recipient_profile_id,
+                grievance_id=grievance.id,
+                event_type="INFO_REQUESTED",
+                title=f"Information requested for {grievance.tracking_no}",
+                body=body,
+                payload={
+                    "review_id": str(review.id),
+                    "tracking_no": grievance.tracking_no,
+                },
+            )
+
     await session.flush()
     return review

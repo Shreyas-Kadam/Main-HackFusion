@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Annotated
 from uuid import UUID
 
@@ -17,6 +18,7 @@ from app.api.deps import (
 from app.config.settings import Settings
 from app.models.grievance import Grievance
 from app.models.user import Profile
+from app.realtime.events import emit_event
 from app.repositories.grievance import (
     get_grievance_by_id,
     list_grievances_for_citizen,
@@ -32,9 +34,13 @@ from app.schemas.grievance import (
     GrievanceSummary,
     StatusUpdateRequest,
 )
+from app.services.assignment import create_assignment
+from app.services.audit import write_audit
 from app.services.grievance import submit_grievance as svc_submit_grievance
 from app.services.grievance import update_status as svc_update_status
+from app.services.notification import create_notification
 
+logger = logging.getLogger(__name__)
 router = APIRouter(tags=["grievances"])
 
 
@@ -275,6 +281,18 @@ async def patch_grievance_status(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="grievance_not_found")
     await db.commit()
     await db.refresh(grievance)
+    try:
+        await emit_event(
+            room=f"grievance:{grievance.id}",
+            event_type="grievance.status_updated",
+            payload={
+                "grievance_id": str(grievance.id),
+                "tracking_no": grievance.tracking_no,
+                "status": grievance.status,
+            },
+        )
+    except (OSError, RuntimeError, ValueError, TypeError) as exc:
+        logger.warning("Realtime status event skipped for grievance %s: %s", grievance.id, exc)
     return envelope(data=GrievanceDetail.model_validate(grievance))
 
 
@@ -300,8 +318,19 @@ async def assign_grievance(
                 detail="outside_department_scope",
             )
 
+    prev_dept = str(grievance.current_department_id) if grievance.current_department_id else None
+    prev_officer = str(grievance.current_officer_id) if grievance.current_officer_id else None
     grievance.current_department_id = payload.department_id
     grievance.current_officer_id = payload.officer_id
+    await create_assignment(
+        db,
+        grievance_id=grievance.id,
+        department_id=payload.department_id,
+        officer_id=payload.officer_id,
+        assigned_by_type="USER",
+        assigned_by_id=profile.id,
+        reason=payload.reason or "assigned",
+    )
     await update_grievance_status(
         db,
         grievance,
@@ -310,6 +339,43 @@ async def assign_grievance(
         actor_id=profile.id,
         note=payload.reason or "assigned",
     )
+    await write_audit(
+        db,
+        actor_type="USER",
+        actor_id=str(profile.id),
+        action="assign_grievance",
+        entity_type="grievance",
+        entity_id=str(grievance.id),
+        before_state={"department_id": prev_dept, "officer_id": prev_officer},
+        after_state={
+            "department_id": str(payload.department_id),
+            "officer_id": str(payload.officer_id) if payload.officer_id else None,
+        },
+        reason=payload.reason or "assigned",
+    )
+    citizen = await get_citizen_profile(db, grievance.citizen_id)
+    recipient_profile_id = citizen.profile_id if citizen is not None else grievance.citizen_id
+    await create_notification(
+        db,
+        recipient_profile_id=recipient_profile_id,
+        grievance_id=grievance.id,
+        event_type="GRIEVANCE_ASSIGNED",
+        title=f"Grievance {grievance.tracking_no} assigned",
+        body="Your grievance has been assigned for review and action.",
+        payload={"tracking_no": grievance.tracking_no, "status": grievance.status},
+    )
     await db.commit()
     await db.refresh(grievance)
+    try:
+        await emit_event(
+            room=f"grievance:{grievance.id}",
+            event_type="grievance.assigned",
+            payload={
+                "grievance_id": str(grievance.id),
+                "tracking_no": grievance.tracking_no,
+                "status": grievance.status,
+            },
+        )
+    except (OSError, RuntimeError, ValueError, TypeError) as exc:
+        logger.warning("Realtime assignment event skipped for grievance %s: %s", grievance.id, exc)
     return envelope(data=GrievanceDetail.model_validate(grievance))
