@@ -42,17 +42,37 @@ async def get_me(
                 "email_verified_at": profile.email_verified_at.isoformat() if profile.email_verified_at else None,
                 "created_at": profile.created_at.isoformat() if profile.created_at else None,
             },
-            "needs_phone_verification": citizen is None or citizen.phone_verified_at is None,
+            "needs_phone_verification": (
+                profile.role == "citizen"
+                and (citizen is None or citizen.phone_verified_at is None)
+            ),
         }
     )
+
+
+def _ensure_mock_otp_allowed(settings: Settings) -> None:
+    """Allow mock OTP only in development+demo mode; fail closed otherwise."""
+    if settings.phone_otp_provider:
+        raise HTTPException(
+            status_code=status.HTTP_501_NOT_IMPLEMENTED,
+            detail="phone_otp_provider_not_implemented",
+        )
+    if not (settings.app_env == "development" and settings.demo_mode):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="phone_otp_not_configured",
+        )
 
 
 @router.post("/me/phone/start", response_model=dict)
 async def phone_start(
     payload: PhoneVerificationStart,
-    _settings: Annotated[Settings, Depends(get_settings_dependency)],
+    profile: Annotated[Profile, Depends(get_current_profile)],
+    settings: Annotated[Settings, Depends(get_settings_dependency)],
 ):
-    """Start phone OTP verification for onboarding."""
+    """Start phone OTP verification for onboarding (authenticated users only)."""
+    _ = profile
+    _ensure_mock_otp_allowed(settings)
     return {
         "phone_e164": payload.phone_e164,
         "status": "otp_sent",
@@ -65,10 +85,11 @@ async def phone_verify(
     payload: PhoneVerificationVerify,
     profile: Annotated[Profile, Depends(get_current_profile)],
     db: Annotated[AsyncSession, Depends(get_db)],
-    _settings: Annotated[Settings, Depends(get_settings_dependency)],
+    settings: Annotated[Settings, Depends(get_settings_dependency)],
 ):
     """Verify phone OTP and claim the number for the current user."""
-    if payload.otp != "123456" and not _settings.phone_otp_provider:
+    _ensure_mock_otp_allowed(settings)
+    if payload.otp != "123456":
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="invalid_otp",

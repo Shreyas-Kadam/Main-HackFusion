@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC
+from datetime import UTC, datetime
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -24,7 +24,8 @@ async def ensure_profile_from_google(
     display_name: str | None = None,
     email_verified: bool = False,
 ) -> Profile:
-    """Get or create a profile from Supabase Google OAuth user info."""
+    """Get or create a citizen profile from verified Supabase Auth user claims."""
+    now = datetime.now(UTC)
     profile = await get_profile_by_id(session, supabase_user_id)
     if profile is None:
         profile = Profile(
@@ -32,8 +33,12 @@ async def ensure_profile_from_google(
             email=email,
             display_name=display_name,
             role="citizen",
-            email_verified_at=None,
+            email_verified_at=now if email_verified else None,
         )
+        session.add(profile)
+        await session.flush()
+    elif email_verified and profile.email_verified_at is None:
+        profile.email_verified_at = now
         session.add(profile)
         await session.flush()
     return profile
@@ -52,27 +57,29 @@ async def claim_phone_number(
 ) -> None:
     """Claim a unique verified phone number for a profile.
 
-    Raises if the phone is already claimed by another profile.
-    Uses a transaction to avoid concurrent double-claims.
+    Raises if the phone is already claimed by another profile or if the
+    profile does not exist.
     """
     existing = await get_citizen_profile_by_phone(session, phone_e164)
     if existing is not None and existing.profile_id != profile_id:
-        from app.core.idempotency import IdempotencyKey  # noqa: F401  (intentional import for clarity)
         raise ValueError("phone_number_already_claimed")
 
     citizen = await get_citizen_profile(session, profile_id)
-    from datetime import datetime
+    now = datetime.now(UTC)
 
     if citizen is None:
+        profile = await get_profile_by_id(session, profile_id)
+        if profile is None:
+            raise ValueError("profile_not_found")
         await create_citizen_profile(
             session,
             profile_id=profile_id,
-            email=(await get_profile_by_id(session, profile_id)).email,
+            email=profile.email,
             phone_e164=phone_e164,
-            phone_verified_at=datetime.now(UTC),
+            phone_verified_at=now,
         )
     else:
         citizen.phone_e164 = phone_e164
-        citizen.phone_verified_at = datetime.now(UTC)
+        citizen.phone_verified_at = now
         session.add(citizen)
     await session.flush()

@@ -101,13 +101,11 @@ async def confirm_intake_session(
     if intake.citizen_id != citizen_id:
         raise ValueError("not_your_intake_session")
 
-    cached = await get_stored_result("intake:confirm", idempotency_key)
-    if (
-        cached is not None
-        and intake.status == "CONFIRMED"
-        and str(intake.grievance_id) == cached.get("id")
-    ):
-        return cached
+    if intake.status == "CONFIRMED":
+        cached = await get_stored_result("intake:confirm", idempotency_key)
+        if cached is not None and str(intake.grievance_id) == cached.get("id"):
+            return cached
+        raise ValueError("intake_not_in_draft")
 
     if intake.status != "DRAFT":
         raise ValueError("intake_not_in_draft")
@@ -125,10 +123,43 @@ async def confirm_intake_session(
 
     text = original_text or intake.raw_text or intake.transcript_text or ""
 
+    # Reject blank / whitespace-only complaints on confirm.
+    if not text or not text.strip():
+        raise ValueError("original_text_required")
+
+    # Enforce intake missing_fields only when a real extraction ran.  The
+    # prescreen manual-form path sets a generic placeholder
+    # (["category_id", "location"]) and must not block a confirmed submission.
+    extracted = intake.draft_payload.get("extracted", {})
+    manual_form_required = bool(
+        isinstance(extracted, dict) and extracted.get("manual_form_required")
+    )
+    if not manual_form_required and isinstance(extracted, dict):
+        missing_fields = extracted.get("missing_fields", []) or []
+        supplied = {
+            "category_id": category_id is not None,
+            "taluka": taluka is not None,
+            "locality": locality is not None,
+            "original_text": original_text is not None,
+        }
+        # A supplied taluka or locality satisfies a generic "location" need.
+        location_supplied = supplied["taluka"] or supplied["locality"]
+        still_missing = []
+        for field in missing_fields:
+            if field == "location":
+                if not location_supplied:
+                    still_missing.append(field)
+            elif not supplied.get(field, False):
+                still_missing.append(field)
+        if still_missing:
+            raise ValueError(
+                "missing_required_fields: " + ",".join(sorted(set(still_missing)))
+            )
+
     payload = GrievanceCreate(
         idempotency_key=idempotency_key,
         category_id=category_id if category_id is not None else extracted.get("category_id"),
-        original_text=text,
+        original_text=text.strip(),
         original_language=intake.language or "en",
         taluka=taluka if taluka is not None else extracted_location.get("taluka"),
         locality=locality if locality is not None else extracted_location.get("locality"),

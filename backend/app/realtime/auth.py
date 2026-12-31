@@ -33,6 +33,8 @@ async def authenticate_socket(token: str | None) -> dict | None:
 
     try:
         payload = decode_supabase_jwt(token)
+        if payload.get("is_anonymous") is True:
+            return None
         user_id = payload.get("sub")
         if not user_id:
             return None
