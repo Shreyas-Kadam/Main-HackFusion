@@ -1,19 +1,25 @@
 "use client";
 
+import { useState } from "react";
 import { useAuth } from "@/components/auth-provider";
-import { useIncidents } from "@/hooks";
+import { useIncidents, useLinkIncident, useUnlinkIncident } from "@/hooks";
 import { useLang } from "@/lib/i18n";
 import {
   EmptyState,
   ErrorBanner,
   PageLoadingSkeleton,
-  StubNotice,
 } from "@/components/shared";
+import { Button } from "@/components/ui/button";
+import { Input, Label } from "@/components/ui/input";
+import { toaster } from "@/components/ui/sonner";
 
 export default function IncidentsPage() {
   const { token } = useAuth();
   const { t } = useLang();
   const incidentsQuery = useIncidents(token);
+  const linkMutation = useLinkIncident(token);
+  const unlinkMutation = useUnlinkIncident(token);
+  const [grievanceInputs, setGrievanceInputs] = useState<Record<string, string>>({});
 
   if (incidentsQuery.isLoading) {
     return <PageLoadingSkeleton rows={3} />;
@@ -31,8 +37,31 @@ export default function IncidentsPage() {
     );
   }
 
-  const page = incidentsQuery.data?.data;
-  const incidents = page?.items || [];
+  const incidents = incidentsQuery.data?.data?.items || [];
+
+  const handleLink = async (incidentId: string) => {
+    const gid = (grievanceInputs[incidentId] || "").trim();
+    if (!gid) return;
+    try {
+      await linkMutation.mutateAsync({ incidentId, grievanceId: gid });
+      setGrievanceInputs((prev) => ({ ...prev, [incidentId]: "" }));
+      toaster.success("Grievance linked to incident");
+    } catch (err) {
+      toaster.error(err instanceof Error ? err.message : t("error"));
+    }
+  };
+
+  const handleUnlink = async (incidentId: string) => {
+    const gid = (grievanceInputs[incidentId] || "").trim();
+    if (!gid) return;
+    try {
+      await unlinkMutation.mutateAsync({ incidentId, grievanceId: gid });
+      setGrievanceInputs((prev) => ({ ...prev, [incidentId]: "" }));
+      toaster.success("Grievance unlinked from incident");
+    } catch (err) {
+      toaster.error(err instanceof Error ? err.message : t("error"));
+    }
+  };
 
   return (
     <div className="space-y-6">
@@ -41,44 +70,73 @@ export default function IncidentsPage() {
           {t("incidents")}
         </h1>
         <p className="text-sm text-muted-foreground">
-          Duplicate grievance clusters grouped under incident records.
+          Duplicate grievance clusters grouped under incident records. Linking never deletes or merges individual grievances.
         </p>
       </div>
 
-      {page?.message && (
-        <StubNotice
-          title="Incidents Endpoint (Backend Stub)"
-          message={`${page.message} — incident listing/linking persistence is not yet implemented on /api/v1/incidents.`}
-        />
-      )}
-
       {incidents.length === 0 ? (
         <EmptyState
-          title="No incidents returned"
-          description="Linked duplicate grievance groups will display here once persisted by the backend."
+          title="No incidents found"
+          description="Linked duplicate grievance groups appear here when created."
         />
       ) : (
-        <div className="card overflow-hidden">
-          <div tabIndex={0} role="region" aria-label="Incidents table" className="overflow-x-auto">
-            <table className="w-full border-collapse text-left text-sm">
-              <thead className="border-b border-border bg-muted/60 text-xs font-semibold uppercase text-muted-foreground">
-                <tr>
-                  <th scope="col" className="px-4 py-3">Incident ID</th>
-                  <th scope="col" className="px-4 py-3">Grievances</th>
-                  <th scope="col" className="px-4 py-3">Status</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-border">
-                {incidents.map((inc) => (
-                  <tr key={inc.id}>
-                    <td className="px-4 py-3 font-mono">{inc.id}</td>
-                    <td className="px-4 py-3">{inc.grievance_count ?? 0}</td>
-                    <td className="px-4 py-3">{inc.status || "—"}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+        <div className="space-y-4">
+          {incidents.map((inc) => {
+            const incId = inc.incident_id || inc.id;
+            return (
+              <div key={incId} className="card space-y-3 p-5">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <h2 className="text-base font-semibold text-foreground">
+                      {inc.title || "Incident Group"}
+                    </h2>
+                    <p className="font-mono text-xs text-muted-foreground">{incId}</p>
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      {[inc.category_id, inc.locality, inc.taluka].filter(Boolean).join(" | ") ||
+                        "No location metadata"}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 text-xs">
+                    <span className="rounded border border-border bg-muted px-2 py-0.5 font-semibold text-foreground">
+                      {inc.grievance_count ?? 0} linked
+                    </span>
+                    <span className="rounded border border-border bg-card px-2 py-0.5 font-medium text-muted-foreground">
+                      {inc.status || "OPEN"}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-end gap-2 border-t border-border pt-3">
+                  <div className="min-w-[240px] flex-1">
+                    <Label htmlFor={`inc-grievance-${incId}`}>Grievance UUID</Label>
+                    <Input
+                      id={`inc-grievance-${incId}`}
+                      value={grievanceInputs[incId] || ""}
+                      onChange={(e) =>
+                        setGrievanceInputs((prev) => ({ ...prev, [incId]: e.target.value }))
+                      }
+                      placeholder="Paste grievance UUID..."
+                    />
+                  </div>
+                  <Button
+                    size="sm"
+                    disabled={!(grievanceInputs[incId] || "").trim() || linkMutation.isPending}
+                    onClick={() => handleLink(incId)}
+                  >
+                    Link
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={!(grievanceInputs[incId] || "").trim() || unlinkMutation.isPending}
+                    onClick={() => handleUnlink(incId)}
+                  >
+                    Unlink
+                  </Button>
+                </div>
+              </div>
+            );
+          })}
         </div>
       )}
     </div>

@@ -27,6 +27,7 @@ interface AuthContextType {
   signUpWithEmail: (email: string, password: string, displayName?: string) => Promise<{
     needsEmailConfirmation: boolean;
   }>;
+  signInWithDemoToken: (demoToken: string) => Promise<void>;
   logout: () => Promise<void>;
   refreshProfile: () => Promise<void>;
   hasRole: (allowed: UserRole[]) => boolean;
@@ -43,20 +44,23 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [authError, setAuthError] = useState<string | null>(null);
   const router = useRouter();
 
-  const resolveSession = useCallback(async (candidateToken: string) => {
-    const res = await apiMe(candidateToken);
-    if (res.success && res.data?.profile) {
-      const serverProfile = res.data.profile;
-      storeToken(candidateToken, serverProfile.role);
-      setTokenState(candidateToken);
-      setRoleState(serverProfile.role);
-      setProfile(serverProfile);
-      setNeedsPhoneVerification(Boolean(res.data.needs_phone_verification));
-      setAuthError(null);
-      return res.data;
-    }
-    throw new Error(res.error?.message || "Failed to resolve profile");
-  }, []);
+  const resolveSession = useCallback(
+    async (candidateToken: string, opts?: { skipUnauthorizedEvent?: boolean }) => {
+      const res = await apiMe(candidateToken, opts);
+      if (res.success && res.data?.profile) {
+        const serverProfile = res.data.profile;
+        storeToken(candidateToken, serverProfile.role);
+        setTokenState(candidateToken);
+        setRoleState(serverProfile.role);
+        setProfile(serverProfile);
+        setNeedsPhoneVerification(Boolean(res.data.needs_phone_verification));
+        setAuthError(null);
+        return res.data;
+      }
+      throw new Error(res.error?.message || "Failed to resolve profile");
+    },
+    []
+  );
 
   const clearAuthState = useCallback(() => {
     clearToken();
@@ -82,7 +86,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         }
         if (candidate) {
           try {
-            await resolveSession(candidate);
+            await resolveSession(candidate, { skipUnauthorizedEvent: true });
           } catch (err) {
             if (active) {
               const fallbackRole = getRole();
@@ -110,22 +114,31 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     bootstrap();
 
-    const {
-      data: { subscription },
-    } = supabase.auth.onAuthStateChange(async (event, session) => {
-      if (!active) return;
-      if (event === "SIGNED_OUT" || !session?.access_token) {
-        clearAuthState();
-        return;
-      }
-      if (event === "SIGNED_IN" || event === "TOKEN_REFRESHED") {
-        try {
-          await resolveSession(session.access_token);
-        } catch (err) {
-          setAuthError(err instanceof Error ? err.message : "Authentication error");
+    let subscription: { unsubscribe: () => void } | null = null;
+    if (isSupabaseConfigured) {
+      const { data } = supabase.auth.onAuthStateChange(async (event, session) => {
+        if (!active) return;
+        if (event === "SIGNED_OUT") {
+          clearAuthState();
+          return;
         }
-      }
-    });
+        if (
+          (event === "SIGNED_IN" || event === "TOKEN_REFRESHED") &&
+          session?.access_token
+        ) {
+          try {
+            await resolveSession(session.access_token, {
+              skipUnauthorizedEvent: true,
+            });
+          } catch (err) {
+            setAuthError(
+              err instanceof Error ? err.message : "Authentication error"
+            );
+          }
+        }
+      });
+      subscription = data.subscription;
+    }
 
     const handleUnauthorized = () => {
       clearAuthState();
@@ -136,7 +149,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     window.addEventListener("hf:unauthorized", handleUnauthorized);
     return () => {
       active = false;
-      subscription.unsubscribe();
+      subscription?.unsubscribe();
       window.removeEventListener("hf:unauthorized", handleUnauthorized);
     };
   }, [resolveSession, clearAuthState, router]);
@@ -175,7 +188,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (!accessToken) {
           throw new Error("No access token returned from Supabase.");
         }
-        const me = await resolveSession(accessToken);
+        const me = await resolveSession(accessToken, { skipUnauthorizedEvent: true });
         if (me.profile.role === "citizen" && me.needs_phone_verification) {
           router.push("/onboarding/phone");
         } else {
@@ -212,7 +225,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         throw error;
       }
       if (data.session?.access_token) {
-        const me = await resolveSession(data.session.access_token);
+        const me = await resolveSession(data.session.access_token, {
+          skipUnauthorizedEvent: true,
+        });
         if (me.profile.role === "citizen" && me.needs_phone_verification) {
           router.push("/onboarding/phone");
         } else {
@@ -225,12 +240,37 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [resolveSession, router]
   );
 
+  const signInWithDemoToken = useCallback(
+    async (demoToken: string) => {
+      setLoading(true);
+      setAuthError(null);
+      try {
+        const me = await resolveSession(demoToken, { skipUnauthorizedEvent: true });
+        if (me.profile.role === "citizen" && me.needs_phone_verification) {
+          router.push("/onboarding/phone");
+        } else {
+          router.push(getRoleDashboardPath(me.profile.role));
+        }
+      } catch (err) {
+        clearAuthState();
+        const msg = err instanceof Error ? err.message : "Demo sign-in failed";
+        setAuthError(msg);
+        throw err;
+      } finally {
+        setLoading(false);
+      }
+    },
+    [resolveSession, clearAuthState, router]
+  );
+
   const logout = useCallback(async () => {
     clearAuthState();
-    try {
-      await supabase.auth.signOut();
-    } catch {
-      // ignore if supabase session absent
+    if (isSupabaseConfigured) {
+      try {
+        await supabase.auth.signOut();
+      } catch {
+        // ignore if supabase session absent
+      }
     }
     setAuthError(null);
     router.replace("/auth/login");
@@ -259,6 +299,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         signInWithGoogle,
         signInWithEmail,
         signUpWithEmail,
+        signInWithDemoToken,
         logout,
         refreshProfile,
         hasRole: checkHasRole,
@@ -306,7 +347,7 @@ export function RoleGuard({
   if (authError && !role) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-background p-6">
-        <div className="max-w-md rounded-xl border border-destructive/30 bg-destructive/10 p-6 text-center">
+        <div className="max-w-md rounded-lg border border-destructive/30 bg-destructive/10 p-6 text-center">
           <h1 className="text-lg font-semibold text-destructive">Authentication Error</h1>
           <p className="mt-2 text-sm text-muted-foreground">{authError}</p>
         </div>
@@ -317,7 +358,7 @@ export function RoleGuard({
   if (!role || !allowedRoles.includes(role)) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-background p-6">
-        <div className="max-w-md rounded-xl border border-border bg-card p-6 text-center shadow-sm">
+        <div className="max-w-md rounded-lg border border-border bg-card p-6 text-center">
           <h1 className="text-lg font-semibold text-destructive">Access Denied</h1>
           <p className="mt-2 text-sm text-muted-foreground">
             Your role ({role || "unknown"}) does not have permission to view this section.

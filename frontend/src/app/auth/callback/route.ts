@@ -4,10 +4,33 @@ import { createServerClient, type CookieOptions } from "@supabase/ssr";
 import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
 
+function safeNextPath(raw: string | null): string {
+  if (!raw) return "/";
+  const trimmed = raw.trim();
+  if (
+    !trimmed.startsWith("/") ||
+    trimmed.startsWith("//") ||
+    trimmed.includes("\\") ||
+    /%5c/i.test(trimmed) ||
+    /[\r\n\t]/.test(trimmed)
+  ) {
+    return "/";
+  }
+  try {
+    const parsed = new URL(trimmed, "https://local.invalid");
+    if (parsed.origin !== "https://local.invalid") {
+      return "/";
+    }
+    return `${parsed.pathname}${parsed.search}${parsed.hash}`;
+  } catch {
+    return "/";
+  }
+}
+
 export async function GET(request: Request) {
   const requestUrl = new URL(request.url);
   const code = requestUrl.searchParams.get("code");
-  const next = requestUrl.searchParams.get("next") || "/";
+  const next = safeNextPath(requestUrl.searchParams.get("next"));
 
   if (
     code &&

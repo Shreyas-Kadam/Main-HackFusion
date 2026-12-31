@@ -54,6 +54,17 @@ export function PortalShell({
     setMobileMenuOpen(false);
   }, [pathname]);
 
+  useEffect(() => {
+    if (!mobileMenuOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setMobileMenuOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [mobileMenuOpen]);
+
   const isNavActive = (href: string) => {
     if (href === pathname) return true;
     if (href.endsWith("/dashboard")) return pathname === href;
@@ -68,7 +79,7 @@ export function PortalShell({
   };
 
   return (
-    <div className="min-h-screen bg-background text-foreground">
+    <div className="flex min-h-screen flex-col bg-background text-foreground">
       <a href="#main-content" className="skip-link">
         Skip to main content
       </a>
@@ -90,8 +101,8 @@ export function PortalShell({
                 <Menu className="h-5 w-5" aria-hidden="true" />
               )}
             </button>
-            <div className="flex items-center gap-2.5">
-              <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-primary text-primary-foreground">
+            <Link href="/" className="flex items-center gap-2.5">
+              <div className="flex h-9 w-9 items-center justify-center rounded-md bg-primary text-primary-foreground">
                 <ShieldCheck className="h-5 w-5" aria-hidden="true" />
               </div>
               <div>
@@ -99,20 +110,20 @@ export function PortalShell({
                   <span className="text-base font-bold tracking-tight text-foreground">
                     {t("app.name")}
                   </span>
-                  <span className="rounded bg-accent px-2 py-0.5 text-xs font-semibold text-accent-foreground">
+                  <span className="rounded border border-border bg-accent px-2 py-0.5 text-xs font-semibold text-accent-foreground">
                     {portalLabel}
                   </span>
                 </div>
                 <p className="hidden text-xs text-muted-foreground sm:block">
-                  {t("app.tagline")}
+                  Civic Grievance Redressal Portal
                 </p>
               </div>
-            </div>
+            </Link>
           </div>
 
           <div className="flex items-center gap-2 sm:gap-3">
             <div
-              className={`hidden items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium sm:inline-flex ${
+              className={`hidden items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium sm:inline-flex ${
                 isOnline
                   ? "border-emerald-200 bg-emerald-50 text-emerald-800"
                   : "border-amber-300 bg-amber-50 text-amber-900"
@@ -127,16 +138,20 @@ export function PortalShell({
               {queuedCount > 0 && <span>({queuedCount} queued)</span>}
             </div>
 
-            <div className="flex items-center rounded-md border border-border bg-muted p-0.5" role="group" aria-label="Language">
+            <div
+              className="flex items-center rounded-md border border-border bg-muted p-0.5"
+              role="group"
+              aria-label="Language"
+            >
               {(["en", "hi", "mr"] as Lang[]).map((code) => (
                 <button
                   key={code}
                   type="button"
                   onClick={() => setLang(code)}
                   aria-pressed={lang === code}
-                  className={`rounded px-2 py-1 text-xs font-semibold uppercase transition-colors ${
+                  className={`rounded px-2 py-1 text-xs font-semibold uppercase ${
                     lang === code
-                      ? "bg-card text-primary shadow-xs"
+                      ? "bg-card text-primary"
                       : "text-muted-foreground hover:text-foreground"
                   }`}
                 >
@@ -169,19 +184,19 @@ export function PortalShell({
           className="border-b border-amber-200 bg-amber-50 px-4 py-2 text-center text-xs font-medium text-amber-950"
         >
           {!isOnline
-            ? t("waiting.for.connection")
+            ? "Offline. New submissions are queued locally until connection returns."
             : `${queuedCount} queued grievance submission(s) awaiting sync.`}
         </div>
       )}
 
-      <div className="mx-auto flex max-w-7xl flex-col gap-6 px-4 py-6 sm:px-6 lg:flex-row">
+      <div className="mx-auto flex w-full max-w-7xl flex-1 flex-col gap-6 px-4 py-6 sm:px-6 lg:flex-row">
         <aside className="lg:w-60 lg:shrink-0">
           <nav
             id="portal-nav"
             aria-label="Primary"
             className={`${
               mobileMenuOpen ? "block" : "hidden"
-            } rounded-xl border border-border bg-card p-3 shadow-xs lg:sticky lg:top-20 lg:block`}
+            } rounded-lg border border-border bg-card p-3 lg:sticky lg:top-20 lg:block`}
           >
             <ul className="space-y-1">
               {navItems.map((item) => {
@@ -191,7 +206,7 @@ export function PortalShell({
                     <Link
                       href={item.href}
                       aria-current={active ? "page" : undefined}
-                      className={`flex min-h-10 items-center rounded-lg px-3 py-2 text-sm font-medium transition-colors ${
+                      className={`flex min-h-10 items-center rounded-md px-3 py-2 text-sm font-medium ${
                         active
                           ? "bg-primary text-primary-foreground"
                           : "text-muted-foreground hover:bg-muted hover:text-foreground"
@@ -210,6 +225,25 @@ export function PortalShell({
           {children}
         </main>
       </div>
+
+      <footer className="border-t border-border bg-card">
+        <div className="mx-auto flex max-w-7xl flex-col gap-3 px-4 py-5 text-xs text-muted-foreground sm:flex-row sm:items-center sm:justify-between sm:px-6">
+          <p>
+            HackFusion Civic Grievance Redressal Portal. Human officers retain final decision authority.
+          </p>
+          <nav aria-label="Legal" className="flex flex-wrap items-center gap-4">
+            <Link href="/" className="hover:text-foreground hover:underline">
+              Home
+            </Link>
+            <Link href="/privacy" className="hover:text-foreground hover:underline">
+              Privacy Policy
+            </Link>
+            <Link href="/terms" className="hover:text-foreground hover:underline">
+              Terms and Conditions
+            </Link>
+          </nav>
+        </div>
+      </footer>
     </div>
   );
 }

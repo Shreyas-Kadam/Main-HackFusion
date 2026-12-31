@@ -1,89 +1,107 @@
-import { test, expect } from "@playwright/test";
+import { test, expect, type Page } from "@playwright/test";
 
-test.use({ baseURL: "http://localhost:3000" });
+const BASE_URL = process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000";
+test.use({ baseURL: BASE_URL });
 
-async function loginAs(page: any, token: string, role: string) {
+async function setAuthToken(page: Page, token: string, role: "citizen" | "officer" | "admin") {
   await page.goto("/auth/login");
-  await page.evaluate(`localStorage.setItem("hf_dev_token", "${token}"); localStorage.setItem("hf_dev_role", "${role}");`);
-  await page.waitForTimeout(1000);
+  await page.evaluate(
+    ({ t, r }) => {
+      localStorage.setItem("hf_access_token", t);
+      localStorage.setItem("hf_user_role", r);
+    },
+    { t: token, r: role }
+  );
 }
 
-test("citizen submits grievance, officer resolves, citizen sees update live", async ({ page }) => {
-  await loginAs(page, "mock-dev-token", "citizen");
-
+test("citizen submits grievance, officer updates status, citizen tracks read-only", async ({
+  page,
+}) => {
+  test.setTimeout(60000);
+  await setAuthToken(page, "mock-dev-token", "citizen");
   await page.goto("/citizen/grievances/new");
-  await page.waitForTimeout(8000);
 
   const complaintInput = page.locator("textarea");
   await complaintInput.waitFor({ state: "visible", timeout: 15000 });
   await complaintInput.fill(
-    "Water logging on Main Street near the bus stop for three days."
+    "Illegal encroachment blocking Main Street near the bus stop for three days."
   );
 
-  const submitBtn = page.getByRole("button", { name: /submit/i }).first();
-  await submitBtn.waitFor({ state: "visible", timeout: 10000 });
-  await submitBtn.click();
-  await page.waitForTimeout(8000);
+  await page.getByRole("button", { name: /^submit$/i }).click();
+  await expect(page.getByText(/confirm your grievance/i)).toBeVisible({ timeout: 15000 });
 
-  await expect(page.locator("h3").filter({ hasText: /confirm/i })).toBeVisible();
+  await page.getByLabel(/category/i).selectOption("C007");
+  await page.getByRole("button", { name: /confirm & submit/i }).click();
+  await expect(page.getByRole("heading", { name: /tracking number/i })).toBeVisible({
+    timeout: 15000,
+  });
 
-  const confirmBtn = page.getByRole("button", { name: "Confirm" }).first();
-  await confirmBtn.waitFor({ state: "visible", timeout: 10000 });
-  await confirmBtn.click();
-  await page.waitForTimeout(5000);
-  await expect(page.getByText(/tracking number/i)).toBeVisible();
-  const trackingNo = await page.getByText(/HF-\d{8}-[A-Z0-9]+/).textContent();
-  expect(trackingNo).toBeTruthy();
+  const trackingText = await page.getByText(/HF-\d{8}-[A-Z0-9]+/).first().textContent();
+  expect(trackingText).toBeTruthy();
+  const trackingNo = trackingText!.trim();
 
-  await page.click('a[href="/citizen/grievances"]');
-  await page.waitForTimeout(3000);
-  await expect(page.getByText(trackingNo!)).toBeVisible();
+  await page.getByRole("link", { name: /view grievance details/i }).click();
+  await expect(page.getByText(trackingNo)).toBeVisible({ timeout: 15000 });
+  await expect(page.getByText(/read-only for citizens/i)).toBeVisible();
+  const grievanceUrl = page.url();
 
-  await page.click(`text="${trackingNo}"`);
-  await expect(page.getByText(trackingNo!)).toBeVisible();
-
-  await loginAs(page, "mock-officer-token", "officer");
-
+  // Officer advances status through valid workflow transitions
+  await setAuthToken(page, "mock-officer-token", "officer");
   await page.goto("/officer/queue");
-  await page.waitForTimeout(3000);
-  await expect(page.getByText(trackingNo!)).toBeVisible();
+  await expect(page.getByText(trackingNo)).toBeVisible({ timeout: 15000 });
+  await page.getByRole("link", { name: trackingNo }).first().click();
+  await expect(page.getByText(trackingNo)).toBeVisible({ timeout: 15000 });
 
-  await page.click(`text="${trackingNo}"`);
-  await expect(page.getByText(trackingNo!)).toBeVisible();
+  const statusSelect = page.locator("#officer-status-select");
+  await statusSelect.waitFor({ state: "visible", timeout: 10000 });
+  const options = await statusSelect.locator("option").allTextContents();
+  const target = options.includes("IN_REVIEW")
+    ? "IN_REVIEW"
+    : options.includes("ASSIGNED")
+    ? "ASSIGNED"
+    : options.includes("IN_PROGRESS")
+    ? "IN_PROGRESS"
+    : "";
+  expect(target).not.toBe("");
+  await statusSelect.selectOption(target);
+  await page.locator("#officer-status-select").locator("xpath=ancestor::form[1]").getByRole("button", { name: /submit/i }).click();
+  await expect(page.getByText(target).first()).toBeVisible({ timeout: 10000 });
 
-  await page.selectOption("select", "RESOLVED");
-  await page.getByRole("button", { name: /submit/i }).click();
-  await page.waitForTimeout(2000);
-  await expect(page.getByText("RESOLVED")).toBeVisible();
-
-  await loginAs(page, "mock-dev-token", "citizen");
-  await page.goto("/citizen/grievances");
-  await page.waitForTimeout(3000);
-
-  await expect(page.getByText(trackingNo!)).toBeVisible();
-  await page.click(`text="${trackingNo}"`);
-  await expect(page.getByText("RESOLVED")).toBeVisible();
+  // Citizen sees updated status read-only
+  await setAuthToken(page, "mock-dev-token", "citizen");
+  await page.goto(grievanceUrl);
+  await expect(page.getByText(target).first()).toBeVisible({ timeout: 15000 });
+  await expect(page.getByRole("button", { name: /mark as resolved|dispute/i })).toHaveCount(0);
 });
 
-test("second citizen cannot open first citizen's grievance", async ({ page }) => {
-  await loginAs(page, "mock-dev-token", "citizen");
-  await page.goto("/citizen/grievances/new");
-  await page.waitForTimeout(8000);
+test("citizen cannot access officer or admin routes", async ({ page }) => {
+  await setAuthToken(page, "mock-dev-token", "citizen");
 
-  const complaintInput = page.locator("textarea");
-  await complaintInput.waitFor({ state: "visible", timeout: 15000 });
-  await complaintInput.fill("Private grievance for access test");
-  await page.getByRole("button", { name: /submit/i }).first().click();
-  await page.waitForTimeout(8000);
+  await page.goto("/officer/queue");
+  await expect(page.getByText(/access denied/i)).toBeVisible({ timeout: 15000 });
 
-  const confirmBtn = page.getByRole("button", { name: "Confirm" }).first();
-  await confirmBtn.waitFor({ state: "visible", timeout: 10000 });
-  await confirmBtn.click();
-  await page.waitForTimeout(5000);
-  await expect(page.getByText(/tracking number/i)).toBeVisible();
-  const trackingNo = await page.getByText(/HF-\d{8}-[A-Z0-9]+/).textContent();
+  await page.goto("/admin/dashboard");
+  await expect(page.getByText(/access denied/i)).toBeVisible({ timeout: 15000 });
+});
 
-  await page.goto(`/citizen/grievances/${encodeURIComponent(trackingNo || "")}`);
-  await page.waitForTimeout(2000);
-  await expect(page.getByText(trackingNo!)).toBeVisible();
+test("admin can view real dashboard KPIs, audit logs, and system health", async ({
+  page,
+}) => {
+  await setAuthToken(page, "mock-admin-token", "admin");
+
+  await page.goto("/admin/dashboard");
+  await expect(page.getByRole("heading", { name: /admin control panel/i })).toBeVisible({
+    timeout: 15000,
+  });
+
+  await page.goto("/admin/audit-logs");
+  await expect(page.getByRole("heading", { name: /audit logs/i })).toBeVisible({
+    timeout: 15000,
+  });
+
+  await page.goto("/admin/system-health");
+  await expect(page.getByRole("heading", { name: /system health/i })).toBeVisible({
+    timeout: 15000,
+  });
+  await expect(page.getByText(/llm mode/i)).toBeVisible();
 });

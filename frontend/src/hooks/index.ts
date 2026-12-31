@@ -12,6 +12,7 @@ import {
   apiAssignGrievance,
   apiCreateGrievance,
   apiCreateTask,
+  apiCreateWorkOrder,
   apiDecideRecurrence,
   apiDecideReview,
   apiDemoClock,
@@ -30,6 +31,7 @@ import {
   apiGetTasks,
   apiGetUnconfirmed,
   apiHealth,
+  apiLinkIncident,
   apiListIncidents,
   apiListOfficers,
   apiListPolicyVersions,
@@ -39,9 +41,11 @@ import {
   apiScanEscalation,
   apiSubmitEvidence,
   apiTransferTask,
+  apiUnlinkIncident,
   apiUpdateGrievanceStatus,
   apiUpdateTaskStatus,
   apiValidatePolicy,
+  apiWorkOrderCallback,
 } from "@/lib/api-client";
 import type {
   GrievanceCreate,
@@ -201,6 +205,17 @@ export function useNotifications(token: string | null) {
   return useQuery({
     queryKey: queryKeys.notifications(token),
     queryFn: () => apiGetNotifications(token!),
+    enabled: !!token,
+  });
+}
+
+export function useInfiniteNotifications(token: string | null, limit = 20) {
+  return useInfiniteQuery({
+    queryKey: [...queryKeys.notifications(token), "infinite", limit],
+    queryFn: ({ pageParam }) => apiGetNotifications(token!, limit, pageParam),
+    initialPageParam: undefined as string | undefined,
+    getNextPageParam: (lastPage) =>
+      lastPage.data.has_more ? (lastPage.data.next_cursor ?? undefined) : undefined,
     enabled: !!token,
   });
 }
@@ -395,6 +410,17 @@ export function useAdminAuditLogs(token: string | null) {
   });
 }
 
+export function useInfiniteAuditLogs(token: string | null, limit = 20) {
+  return useInfiniteQuery({
+    queryKey: [...queryKeys.auditLogs(token), "infinite", limit],
+    queryFn: ({ pageParam }) => apiAdminAuditLogs(token!, limit, pageParam),
+    initialPageParam: undefined as string | undefined,
+    getNextPageParam: (lastPage) =>
+      lastPage.data.has_more ? (lastPage.data.next_cursor ?? undefined) : undefined,
+    enabled: !!token,
+  });
+}
+
 export function useAdminSystemHealth(token: string | null) {
   return useQuery({
     queryKey: queryKeys.systemHealth(token),
@@ -425,6 +451,8 @@ export function useSetDemoClock(token: string | null) {
       apiDemoClock(token!, body),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["demo-clock"] });
+      queryClient.invalidateQueries({ queryKey: ["admin-dashboard"] });
+      queryClient.invalidateQueries({ queryKey: ["analytics"] });
     },
   });
 }
@@ -437,10 +465,10 @@ export function useIncidents(token: string | null) {
   });
 }
 
-export function useOfficers(token: string | null) {
+export function useOfficers(token: string | null, limit = 100) {
   return useQuery({
-    queryKey: queryKeys.officers(token),
-    queryFn: () => apiListOfficers(token!),
+    queryKey: [...queryKeys.officers(token), limit],
+    queryFn: () => apiListOfficers(token!, limit),
     enabled: !!token,
   });
 }
@@ -458,5 +486,69 @@ export function useUnconfirmed(token: string | null) {
     queryKey: queryKeys.unconfirmed(token),
     queryFn: () => apiGetUnconfirmed(token!),
     enabled: !!token,
+  });
+}
+
+export function useCreateWorkOrder(token: string | null, grievanceId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (body: {
+      department_id: string;
+      instructions?: string;
+      idempotency_key?: string;
+    }) =>
+      apiCreateWorkOrder(token!, {
+        grievance_id: grievanceId,
+        ...body,
+      }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: queryKeys.grievance(grievanceId) });
+      queryClient.invalidateQueries({ queryKey: queryKeys.timeline(grievanceId) });
+    },
+  });
+}
+
+export function useWorkOrderCallback(token: string | null, grievanceId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (args: {
+      workOrderId: string;
+      status?: string;
+      external_reference?: string;
+      notes?: string;
+    }) =>
+      apiWorkOrderCallback(token!, args.workOrderId, {
+        status: args.status,
+        external_reference: args.external_reference,
+        notes: args.notes,
+      }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: queryKeys.grievance(grievanceId) });
+      queryClient.invalidateQueries({ queryKey: queryKeys.timeline(grievanceId) });
+    },
+  });
+}
+
+export function useLinkIncident(token: string | null) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (args: { incidentId: string; grievanceId: string }) =>
+      apiLinkIncident(token!, args.incidentId, args.grievanceId),
+    onSuccess: (_data, vars) => {
+      queryClient.invalidateQueries({ queryKey: ["incidents"] });
+      queryClient.invalidateQueries({ queryKey: queryKeys.grievance(vars.grievanceId) });
+    },
+  });
+}
+
+export function useUnlinkIncident(token: string | null) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (args: { incidentId: string; grievanceId: string }) =>
+      apiUnlinkIncident(token!, args.incidentId, args.grievanceId),
+    onSuccess: (_data, vars) => {
+      queryClient.invalidateQueries({ queryKey: ["incidents"] });
+      queryClient.invalidateQueries({ queryKey: queryKeys.grievance(vars.grievanceId) });
+    },
   });
 }

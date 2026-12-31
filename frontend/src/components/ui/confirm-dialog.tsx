@@ -72,11 +72,11 @@ export function ConfirmDialog({
     <dialog
       ref={dialogRef}
       aria-labelledby={titleId}
-      className="m-auto w-full max-w-md rounded-xl border border-border bg-card p-6 text-card-foreground shadow-lg"
+      className="m-auto w-full max-w-md rounded-lg border border-border bg-card p-6 text-card-foreground"
     >
-      <h1 id={titleId} className="text-lg font-semibold text-foreground">
+      <h2 id={titleId} className="text-lg font-semibold text-foreground">
         {title}
-      </h1>
+      </h2>
       <p className="mt-2 text-sm text-muted-foreground">{description}</p>
       <form method="dialog" className="mt-6 flex justify-end gap-3">
         <Button

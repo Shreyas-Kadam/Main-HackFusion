@@ -1,21 +1,21 @@
 "use client";
 
-import { AlertCircle, Info, Sparkles } from "lucide-react";
+import { AlertCircle, Info } from "lucide-react";
 
 export function StatusBadge({ status }: { status: string }) {
   const styles: Record<string, string> = {
-    SUBMITTED: "bg-amber-100 text-amber-900 border-amber-200",
-    IN_REVIEW: "bg-blue-100 text-blue-900 border-blue-200",
-    ASSIGNED: "bg-indigo-100 text-indigo-900 border-indigo-200",
-    IN_PROGRESS: "bg-violet-100 text-violet-900 border-violet-200",
-    RESOLVED: "bg-emerald-100 text-emerald-900 border-emerald-200",
-    CLOSED: "bg-slate-200 text-slate-800 border-slate-300",
-    REOPENED: "bg-red-100 text-red-900 border-red-200",
+    SUBMITTED: "bg-amber-50 text-amber-900 border-amber-300",
+    IN_REVIEW: "bg-blue-50 text-blue-900 border-blue-300",
+    ASSIGNED: "bg-sky-50 text-sky-900 border-sky-300",
+    IN_PROGRESS: "bg-slate-100 text-slate-900 border-slate-400",
+    RESOLVED: "bg-emerald-50 text-emerald-900 border-emerald-300",
+    CLOSED: "bg-slate-100 text-slate-700 border-slate-300",
+    REOPENED: "bg-red-50 text-red-900 border-red-300",
   };
   return (
     <span
-      className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-semibold ${
-        styles[status] || "bg-slate-100 text-slate-800 border-slate-200"
+      className={`inline-flex items-center rounded border px-2 py-0.5 text-xs font-semibold ${
+        styles[status] || "bg-slate-100 text-slate-800 border-slate-300"
       }`}
     >
       {status}
@@ -25,15 +25,15 @@ export function StatusBadge({ status }: { status: string }) {
 
 export function PriorityBadge({ priority }: { priority: string }) {
   const styles: Record<string, string> = {
-    CRITICAL: "bg-red-100 text-red-900 border-red-200",
-    HIGH: "bg-orange-100 text-orange-900 border-orange-200",
-    MEDIUM: "bg-amber-100 text-amber-900 border-amber-200",
-    LOW: "bg-emerald-100 text-emerald-900 border-emerald-200",
+    CRITICAL: "bg-red-50 text-red-900 border-red-300",
+    HIGH: "bg-orange-50 text-orange-900 border-orange-300",
+    MEDIUM: "bg-amber-50 text-amber-900 border-amber-300",
+    LOW: "bg-emerald-50 text-emerald-900 border-emerald-300",
   };
   return (
     <span
-      className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-semibold ${
-        styles[priority] || "bg-slate-100 text-slate-800 border-slate-200"
+      className={`inline-flex items-center rounded border px-2 py-0.5 text-xs font-semibold ${
+        styles[priority] || "bg-slate-100 text-slate-800 border-slate-300"
       }`}
     >
       {priority}
@@ -43,14 +43,14 @@ export function PriorityBadge({ priority }: { priority: string }) {
 
 export function SlaRiskBadge({ risk }: { risk: string }) {
   const styles: Record<string, string> = {
-    BREACHED: "bg-red-100 text-red-900 border-red-200",
-    AT_RISK: "bg-orange-100 text-orange-900 border-orange-200",
-    LOW: "bg-emerald-100 text-emerald-900 border-emerald-200",
+    BREACHED: "bg-red-50 text-red-900 border-red-300",
+    AT_RISK: "bg-orange-50 text-orange-900 border-orange-300",
+    LOW: "bg-emerald-50 text-emerald-900 border-emerald-300",
   };
   return (
     <span
-      className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-semibold ${
-        styles[risk] || "bg-slate-100 text-slate-800 border-slate-200"
+      className={`inline-flex items-center rounded border px-2 py-0.5 text-xs font-semibold ${
+        styles[risk] || "bg-slate-100 text-slate-800 border-slate-300"
       }`}
     >
       {risk}
@@ -61,15 +61,15 @@ export function SlaRiskBadge({ risk }: { risk: string }) {
 export function PageLoadingSkeleton({ rows = 4 }: { rows?: number }) {
   return (
     <div className="space-y-4" aria-busy="true" aria-label="Loading content">
-      <div className="h-8 w-56 animate-pulse rounded bg-secondary" />
+      <div className="h-8 w-56 rounded bg-secondary" />
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
         {Array.from({ length: 4 }).map((_, i) => (
-          <div key={i} className="h-24 animate-pulse rounded-xl border border-border bg-card" />
+          <div key={i} className="h-24 rounded-lg border border-border bg-card" />
         ))}
       </div>
       <div className="space-y-3">
         {Array.from({ length: rows }).map((_, i) => (
-          <div key={i} className="h-16 animate-pulse rounded-xl border border-border bg-card" />
+          <div key={i} className="h-16 rounded-lg border border-border bg-card" />
         ))}
       </div>
     </div>
@@ -86,7 +86,7 @@ export function ErrorBanner({
   return (
     <div
       role="alert"
-      className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-900"
+      className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-900"
     >
       <div className="flex items-center gap-2.5">
         <AlertCircle className="h-4 w-4 shrink-0 text-red-700" aria-hidden="true" />
@@ -106,14 +106,14 @@ export function ErrorBanner({
 }
 
 export function StubNotice({
-  title = "Backend Stub Endpoint",
+  title = "Notice",
   message,
 }: {
   title?: string;
   message: string;
 }) {
   return (
-    <div className="flex items-start gap-3 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-950">
+    <div className="flex items-start gap-3 rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-950">
       <Info className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" aria-hidden="true" />
       <div>
         <p className="font-semibold">{title}</p>
@@ -125,14 +125,14 @@ export function StubNotice({
 
 export function AiSuggestionBanner({ text }: { text: string }) {
   return (
-    <div className="rounded-xl border border-blue-200 bg-blue-50 p-4 text-sm text-blue-950">
+    <div className="rounded-lg border border-blue-200 bg-blue-50 p-4 text-sm text-blue-950">
       <div className="flex items-center gap-2 font-semibold text-blue-900">
-        <Sparkles className="h-4 w-4 text-blue-700" aria-hidden="true" />
-        <span>AI Suggestion (Non-Authoritative)</span>
+        <Info className="h-4 w-4 text-blue-700" aria-hidden="true" />
+        <span>Automated Suggestion (Advisory Only)</span>
       </div>
       <p className="mt-1.5 whitespace-pre-line text-blue-900">{text}</p>
-      <p className="mt-2 text-xs text-blue-700">
-        Generated by AI for review only. Official routing and SLA rules come from the Category Master.
+      <p className="mt-2 text-xs text-blue-800">
+        Generated for review only. Official routing and SLA rules come from the Category Master, and human officers make final decisions.
       </p>
     </div>
   );

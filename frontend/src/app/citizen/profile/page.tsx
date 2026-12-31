@@ -11,6 +11,8 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Input, Label } from "@/components/ui/input";
 import { toaster } from "@/components/ui/sonner";
 
+const E164_PATTERN = /^\+[1-9]\d{6,14}$/;
+
 export default function ProfilePage() {
   const { token, refreshProfile } = useAuth();
   const { lang, setLang, t } = useLang();
@@ -19,6 +21,7 @@ export default function ProfilePage() {
   const [phone, setPhone] = useState("+91");
   const [otp, setOtp] = useState("");
   const [step, setStep] = useState<"phone" | "otp">("phone");
+  const [isMockProvider, setIsMockProvider] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
   const phoneId = useId();
@@ -47,13 +50,20 @@ export default function ProfilePage() {
 
   const handleStartPhone = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!phone.trim() || !token) return;
+    const cleaned = phone.trim();
+    if (!cleaned || !token) return;
+    if (!E164_PATTERN.test(cleaned)) {
+      toaster.error("Enter a valid phone number in E.164 format, for example +919876543210.");
+      return;
+    }
     setSubmitting(true);
     try {
-      const res = await apiPhoneStart(token, phone.trim());
+      const res = await apiPhoneStart(token, cleaned);
       if (res.success) {
+        const mock = res.data?.provider === "mock";
+        setIsMockProvider(mock);
         setStep("otp");
-        toaster.info("OTP sent (demo OTP: 123456)");
+        toaster.info(mock ? "OTP sent (demo OTP: 123456)" : "OTP sent");
       }
     } catch (err) {
       toaster.error(err instanceof Error ? err.message : t("error"));
@@ -64,10 +74,15 @@ export default function ProfilePage() {
 
   const handleVerifyPhone = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!otp.trim() || !token) return;
+    const cleanedOtp = otp.trim();
+    if (!cleanedOtp || !token) return;
+    if (!/^\d{6}$/.test(cleanedOtp)) {
+      toaster.error("Enter the 6-digit numeric verification code.");
+      return;
+    }
     setSubmitting(true);
     try {
-      const res = await apiPhoneVerify(token, phone.trim(), otp.trim());
+      const res = await apiPhoneVerify(token, phone.trim(), cleanedOtp);
       if (res.success) {
         await refreshProfile();
         await meQuery.refetch();
@@ -101,17 +116,17 @@ export default function ProfilePage() {
           <div className="flex justify-between border-b border-border pb-2">
             <span className="text-muted-foreground">Display Name</span>
             <span className="font-medium text-foreground">
-              {profile?.display_name || "—"}
+              {profile?.display_name || "Not set"}
             </span>
           </div>
           <div className="flex justify-between border-b border-border pb-2">
             <span className="text-muted-foreground">{t("email")}</span>
-            <span className="font-medium text-foreground">{profile?.email || "—"}</span>
+            <span className="font-medium text-foreground">{profile?.email || "Not set"}</span>
           </div>
           <div className="flex justify-between border-b border-border pb-2">
             <span className="text-muted-foreground">{t("role")}</span>
             <span className="font-medium uppercase text-foreground">
-              {profile?.role || "—"}
+              {profile?.role || "Unknown"}
             </span>
           </div>
           <div className="flex justify-between">
@@ -179,7 +194,9 @@ export default function ProfilePage() {
             ) : (
               <form onSubmit={handleVerifyPhone} className="space-y-3">
                 <div>
-                  <Label htmlFor={otpId}>6-digit OTP (mock: 123456)</Label>
+                  <Label htmlFor={otpId}>
+                    6-digit OTP{isMockProvider ? " (demo: 123456)" : ""}
+                  </Label>
                   <Input
                     id={otpId}
                     type="text"

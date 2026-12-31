@@ -5,14 +5,14 @@ import { useEffect, useState } from "react";
 
 export type Lang = "en" | "hi" | "mr";
 
-const translations: Record<Lang, Record<string, string>> = {
+export const translations: Record<Lang, Record<string, string>> = {
   en: {
     "app.name": "HackFusion",
     "app.tagline": "Agentic AI-Powered Grievance Redressal Ecosystem",
     "sign.in": "Sign in",
     "sign.out": "Sign out",
     "sign.in.as": "Sign in as",
-    "demo.notice": "Demo mode — for evaluation only",
+    "demo.notice": "Demo mode: for evaluation only",
     "citizen": "Citizen",
     "officer": "Officer",
     "senior.officer": "Senior Officer",
@@ -66,12 +66,12 @@ const translations: Record<Lang, Record<string, string>> = {
     "tracking.no": "Tracking No.",
     "date": "Date",
     "no.data": "No data found",
-    "network.error": "Network failure — unable to reach the backend",
+    "network.error": "Network failure: unable to reach the backend",
     "unauthorized": "Your session has expired. Please sign in again.",
     "forbidden": "Access denied",
     "not.found": "Not found",
     "validation.error": "Validation error",
-    "waiting.for.connection": "Waiting for connection — submissions queued locally",
+    "waiting.for.connection": "Waiting for connection. Submissions are queued locally.",
     "offline.queue": "Offline queue",
     "resolve": "Resolve",
     "reopen": "Reopen",
@@ -104,8 +104,8 @@ const translations: Record<Lang, Record<string, string>> = {
     "breached.sla": "SLA Breached",
     "total.grievances": "Total Grievances",
     "pending.reviews": "Pending Reviews",
-    "ai.suggestion.note": "AI-generated suggestion — verified against official Category Master & policy rules.",
-    "stub.notice": "Backend stub endpoint — full persistence is not yet implemented on the server.",
+    "ai.suggestion.note": "AI-generated suggestion, verified against official Category Master and policy rules.",
+    "stub.notice": "Backend stub endpoint: full persistence is not yet implemented on the server.",
   },
   hi: {
     "app.name": "हैकफ्यूजन",
@@ -113,7 +113,7 @@ const translations: Record<Lang, Record<string, string>> = {
     "sign.in": "साइन इन करें",
     "sign.out": "साइन आउट",
     "sign.in.as": "इस रूप में साइन इन करें",
-    "demo.notice": "डेमो मोड — केवल मूल्यांकन के लिए",
+    "demo.notice": "डेमो मोड: केवल मूल्यांकन के लिए",
     "citizen": "नागरिक",
     "officer": "अधिकारी",
     "senior.officer": "वरिष्ठ अधिकारी",
@@ -167,12 +167,12 @@ const translations: Record<Lang, Record<string, string>> = {
     "tracking.no": "ट्रैकिंग नंबर",
     "date": "दिनांक",
     "no.data": "कोई डेटा नहीं मिला",
-    "network.error": "नेटवर्क विफलता — बैकएंड से कनेक्ट करने में असमर्थ",
+    "network.error": "नेटवर्क विफलता: बैकएंड से कनेक्ट करने में असमर्थ",
     "unauthorized": "आपका सत्र समाप्त हो गया है। कृपया पुनः साइन इन करें।",
     "forbidden": "पहुँच अस्वीकार",
     "not.found": "नहीं मिला",
     "validation.error": "सत्यापन त्रुटि",
-    "waiting.for.connection": "कनेक्शन की प्रतीक्षा — शिकायतें स्थानीय रूप से कतार में हैं",
+    "waiting.for.connection": "कनेक्शन की प्रतीक्षा है। शिकायतें स्थानीय रूप से कतार में हैं।",
     "offline.queue": "ऑफ़लाइन कतार",
     "resolve": "हल करें",
     "reopen": "पुनः खोलें",
@@ -205,8 +205,8 @@ const translations: Record<Lang, Record<string, string>> = {
     "breached.sla": "एसएलए उल्लंघन",
     "total.grievances": "कुल शिकायतें",
     "pending.reviews": "लंबित समीक्षाएं",
-    "ai.suggestion.note": "एआई द्वारा सुझाया गया — आधिकारिक श्रेणी मास्टर और नीति नियमों से सत्यापित।",
-    "stub.notice": "बैकएंड स्टब एंडपॉइंट — पूर्ण डेटाबेस संग्रह अभी लागू नहीं है।",
+    "ai.suggestion.note": "एआई द्वारा सुझाया गया: आधिकारिक श्रेणी मास्टर और नीति नियमों से सत्यापित।",
+    "stub.notice": "बैकएंड स्टब एंडपॉइंट: पूर्ण डेटाबेस संग्रह अभी लागू नहीं है।",
   },
   mr: {
     "app.name": "हॅकफ्युजन",
@@ -214,7 +214,7 @@ const translations: Record<Lang, Record<string, string>> = {
     "sign.in": "साइन इन करा",
     "sign.out": "साइन आउट",
     "sign.in.as": "या रूपात साइन इन करा",
-    "demo.notice": "डेमो मोड — फक्त मूल्यमापनासाठी",
+    "demo.notice": "डेमो मोड: फक्त मूल्यमापनासाठी",
     "citizen": "नागरिक",
     "officer": "अधिकारी",
     "senior.officer": "वरिष्ठ अधिकारी",
@@ -268,12 +268,12 @@ const translations: Record<Lang, Record<string, string>> = {
     "tracking.no": "ट्रॅकिंग क्रमांक",
     "date": "तारीख",
     "no.data": "कोणताही डेटा मिळाला नाही",
-    "network.error": "नेटवर्क अपयश — बॅकएंडशी कनेक्ट होऊ शकत नाही",
+    "network.error": "नेटवर्क अपयश: बॅकएंडशी कनेक्ट होऊ शकत नाही",
     "unauthorized": "तुमचे सत्र संपले आहे. कृपया पुन्हा साइन इन करा.",
     "forbidden": "प्रवेश नाकारला",
     "not.found": "सापडले नाही",
     "validation.error": "सत्यापन त्रुटी",
-    "waiting.for.connection": "कनेक्शनची वाट पाहत आहोत — तक्रारी स्थानिकरित्या रांगेत आहेत",
+    "waiting.for.connection": "कनेक्शनची वाट पाहत आहोत. तक्रारी स्थानिकरित्या रांगेत आहेत.",
     "offline.queue": "ऑफलाइन रांग",
     "resolve": "सोडवा",
     "reopen": "पुन्हा उघडा",
@@ -306,8 +306,8 @@ const translations: Record<Lang, Record<string, string>> = {
     "breached.sla": "एसएलए उल्लंघन",
     "total.grievances": "एकूण तक्रारी",
     "pending.reviews": "प्रलंबित समीक्षा",
-    "ai.suggestion.note": "एआय सूचना — अधिकृत श्रेणी मास्टर आणि नीती नियमांनुसार तपासलेली.",
-    "stub.notice": "बॅकएंड स्टब एंडपॉइंट — सर्व्हरवर पूर्ण डेटा संग्रहण अद्याप उपलब्ध नाही.",
+    "ai.suggestion.note": "एआय सूचना: अधिकृत श्रेणी मास्टर आणि नीती नियमांनुसार तपासलेली.",
+    "stub.notice": "बॅकएंड स्टब एंडपॉइंट: सर्व्हरवर पूर्ण डेटा संग्रहण अद्याप उपलब्ध नाही.",
   },
 };
 
@@ -336,9 +336,14 @@ export function t(key: string, lang?: Lang): string {
 }
 
 export function useLang(): { lang: Lang; setLang: (l: Lang) => void; t: (key: string) => string } {
-  const [lang, setLangState] = useState<Lang>(getLang);
+  const [lang, setLangState] = useState<Lang>("en");
 
   useEffect(() => {
+    const initial = getLang();
+    if (initial !== "en") {
+      setLangState(initial);
+      document.documentElement.lang = initial;
+    }
     const handler = (e: Event) => {
       const next = (e as CustomEvent<Lang>).detail || getLang();
       setLangState(next);

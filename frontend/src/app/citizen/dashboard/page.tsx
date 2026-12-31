@@ -3,7 +3,12 @@
 import Link from "next/link";
 import { PlusCircle, RefreshCw } from "lucide-react";
 import { useAuth } from "@/components/auth-provider";
-import { useCategories, useDrafts, useGrievances } from "@/hooks";
+import {
+  useAnalyticsSummary,
+  useCategories,
+  useDrafts,
+  useGrievances,
+} from "@/hooks";
 import { useRealtime } from "@/hooks/realtime";
 import { useLang } from "@/lib/i18n";
 import {
@@ -13,48 +18,54 @@ import {
   PriorityBadge,
   StatusBadge,
 } from "@/components/shared";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 
 export default function CitizenDashboard() {
   const { token, profile, needsPhoneVerification } = useAuth();
   const { t } = useLang();
-  const grievancesQuery = useGrievances(token, 50);
+  const summaryQuery = useAnalyticsSummary(token);
+  const grievancesQuery = useGrievances(token, 5);
   const categoriesQuery = useCategories(token);
   const draftsQuery = useDrafts(token);
 
   useRealtime(
     profile?.id ? [`citizen:${profile.id}`] : [],
-    [["grievances", token]]
+    [
+      ["grievances", token],
+      ["analytics", token],
+    ]
   );
 
-  if (grievancesQuery.isLoading) {
+  if (summaryQuery.isLoading || grievancesQuery.isLoading) {
     return <PageLoadingSkeleton />;
   }
 
-  if (grievancesQuery.isError) {
+  if (summaryQuery.isError || grievancesQuery.isError) {
+    const err = summaryQuery.error || grievancesQuery.error;
     return (
       <div className="space-y-4">
         <h1 className="text-2xl font-bold">{t("dashboard")}</h1>
         <ErrorBanner
-          message={grievancesQuery.error.message}
-          onRetry={() => grievancesQuery.refetch()}
+          message={err instanceof Error ? err.message : t("error")}
+          onRetry={() => {
+            summaryQuery.refetch();
+            grievancesQuery.refetch();
+          }}
         />
       </div>
     );
   }
 
+  const summary = summaryQuery.data?.data;
   const grievances = grievancesQuery.data?.data?.items || [];
   const categories = categoriesQuery.data?.data?.items || [];
   const drafts = draftsQuery.data?.data?.items || [];
   const categoryMap = new Map(categories.map((c) => [c.id, c.name]));
 
-  const totalCount = grievances.length;
-  const openCount = grievances.filter(
-    (g) => g.status !== "RESOLVED" && g.status !== "CLOSED"
-  ).length;
-  const resolvedCount = grievances.filter(
-    (g) => g.status === "RESOLVED" || g.status === "CLOSED"
-  ).length;
+  const totalCount = summary?.total_grievances ?? 0;
+  const openCount = summary?.open_grievances ?? 0;
+  const resolvedCount = summary?.resolved_grievances ?? 0;
+  const breachedCount = summary?.breached_sla ?? 0;
 
   return (
     <div className="space-y-6">
@@ -71,36 +82,39 @@ export default function CitizenDashboard() {
           <Button
             variant="outline"
             size="sm"
-            onClick={() => grievancesQuery.refetch()}
-            disabled={grievancesQuery.isFetching}
+            onClick={() => {
+              summaryQuery.refetch();
+              grievancesQuery.refetch();
+              draftsQuery.refetch();
+            }}
+            disabled={summaryQuery.isFetching || grievancesQuery.isFetching}
           >
-            <RefreshCw
-              className={`h-4 w-4 ${grievancesQuery.isFetching ? "animate-spin" : ""}`}
-              aria-hidden="true"
-            />
+            <RefreshCw className="h-4 w-4" aria-hidden="true" />
             {t("refresh")}
           </Button>
-          <Link href="/citizen/grievances/new">
-            <Button size="sm">
-              <PlusCircle className="h-4 w-4" aria-hidden="true" />
-              {t("new.grievance")}
-            </Button>
+          <Link
+            href="/citizen/grievances/new"
+            className={buttonVariants({ size: "sm" })}
+          >
+            <PlusCircle className="h-4 w-4" aria-hidden="true" />
+            {t("new.grievance")}
           </Link>
         </div>
       </div>
 
       {needsPhoneVerification && (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-950">
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-950">
           <span>Please verify your phone number to complete onboarding.</span>
-          <Link href="/onboarding/phone">
-            <Button size="sm" variant="outline">
-              Verify Phone
-            </Button>
+          <Link
+            href="/onboarding/phone"
+            className={buttonVariants({ size: "sm", variant: "outline" })}
+          >
+            Verify Phone
           </Link>
         </div>
       )}
 
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <div className="card p-5">
           <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
             {t("total.grievances")}
@@ -111,13 +125,19 @@ export default function CitizenDashboard() {
           <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
             {t("open.grievances")}
           </p>
-          <p className="mt-2 text-3xl font-bold text-blue-700">{openCount}</p>
+          <p className="mt-2 text-3xl font-bold text-primary">{openCount}</p>
         </div>
         <div className="card p-5">
           <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
             {t("resolved.grievances")}
           </p>
           <p className="mt-2 text-3xl font-bold text-emerald-700">{resolvedCount}</p>
+        </div>
+        <div className="card p-5">
+          <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+            {t("breached.sla")}
+          </p>
+          <p className="mt-2 text-3xl font-bold text-red-700">{breachedCount}</p>
         </div>
       </div>
 
@@ -141,7 +161,7 @@ export default function CitizenDashboard() {
                     {d.created_at ? new Date(d.created_at).toLocaleString() : "Recent draft"}
                   </p>
                 </div>
-                <span className="text-xs font-semibold text-primary">Resume →</span>
+                <span className="text-xs font-semibold text-primary">Resume</span>
               </Link>
             ))}
           </div>
@@ -166,8 +186,8 @@ export default function CitizenDashboard() {
             title="No grievances submitted yet"
             description="Submit a new grievance via text or voice to receive a tracking number."
             action={
-              <Link href="/citizen/grievances/new">
-                <Button>{t("new.grievance")}</Button>
+              <Link href="/citizen/grievances/new" className={buttonVariants()}>
+                {t("new.grievance")}
               </Link>
             }
           />
@@ -187,7 +207,7 @@ export default function CitizenDashboard() {
                     {(g.category_id && categoryMap.get(g.category_id)) ||
                       g.category_id ||
                       "Uncategorized"}{" "}
-                    · Submitted {new Date(g.submitted_at).toLocaleDateString()}
+                    | Submitted {new Date(g.submitted_at).toLocaleDateString()}
                   </p>
                 </div>
                 <div className="flex items-center gap-2">

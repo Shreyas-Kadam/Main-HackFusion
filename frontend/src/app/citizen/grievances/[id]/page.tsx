@@ -1,15 +1,16 @@
 "use client";
 
 import Link from "next/link";
-import { use, useMemo, useState } from "react";
+import { use, useMemo } from "react";
 import { useAuth } from "@/components/auth-provider";
 import {
   queryKeys,
   useCategories,
   useDepartments,
+  useEscalations,
+  useEvidenceVerdict,
   useGrievanceDetail,
   useGrievanceTimeline,
-  useUpdateGrievanceStatus,
 } from "@/hooks";
 import { useRealtime } from "@/hooks/realtime";
 import { useLang } from "@/lib/i18n";
@@ -21,10 +22,6 @@ import {
   SlaRiskBadge,
   StatusBadge,
 } from "@/components/shared";
-import { Button } from "@/components/ui/button";
-import { ConfirmDialog } from "@/components/ui/confirm-dialog";
-import { Input, Label } from "@/components/ui/input";
-import { toaster } from "@/components/ui/sonner";
 
 export default function GrievanceDetailPage({
   params,
@@ -32,21 +29,24 @@ export default function GrievanceDetailPage({
   params: Promise<{ id: string }>;
 }) {
   const { id: grievanceId } = use(params);
-  const { token, role } = useAuth();
+  const { token } = useAuth();
   const { t } = useLang();
 
   const detailQuery = useGrievanceDetail(token, grievanceId);
   const timelineQuery = useGrievanceTimeline(token, grievanceId);
+  const escalationsQuery = useEscalations(token, grievanceId);
+  const evidenceQuery = useEvidenceVerdict(token, grievanceId);
   const categoriesQuery = useCategories(token);
   const departmentsQuery = useDepartments(token);
-  const updateStatusMutation = useUpdateGrievanceStatus(token, grievanceId);
-
-  const [pendingAction, setPendingAction] = useState<"CLOSED" | "REOPENED" | null>(null);
-  const [resolutionNote, setResolutionNote] = useState("");
 
   useRealtime(
     grievanceId ? [`grievance:${grievanceId}`] : [],
-    [queryKeys.grievance(grievanceId), queryKeys.timeline(grievanceId)]
+    [
+      queryKeys.grievance(grievanceId),
+      queryKeys.timeline(grievanceId),
+      queryKeys.escalations(grievanceId),
+      queryKeys.evidence(grievanceId),
+    ]
   );
 
   const categoryName = useMemo(() => {
@@ -69,8 +69,11 @@ export default function GrievanceDetailPage({
   if (detailQuery.isError) {
     return (
       <div className="space-y-4">
-        <Link href="/citizen/grievances" className="text-sm font-medium text-primary hover:underline">
-          ← {t("back")}
+        <Link
+          href="/citizen/grievances"
+          className="text-sm font-medium text-primary hover:underline"
+        >
+          Back to {t("my.grievances")}
         </Link>
         <ErrorBanner
           message={detailQuery.error.message}
@@ -82,10 +85,14 @@ export default function GrievanceDetailPage({
 
   const grievance = detailQuery.data?.data;
   if (!grievance) {
-    return <div className="card p-6 text-sm text-muted-foreground">{t("not.found")}</div>;
+    return (
+      <div className="card p-6 text-sm text-muted-foreground">{t("not.found")}</div>
+    );
   }
 
   const timeline = timelineQuery.data?.data?.timeline || [];
+  const escalations = escalationsQuery.data?.data?.items || [];
+  const evidence = evidenceQuery.data?.data;
   const slaRisk = grievance.breach_risk
     ? grievance.breach_risk > 0.7
       ? "BREACHED"
@@ -94,33 +101,14 @@ export default function GrievanceDetailPage({
       : "LOW"
     : "LOW";
 
-  const canConfirmOrDispute = role === "citizen" && grievance.status === "RESOLVED";
-
-  const handleConfirmAction = async () => {
-    if (!pendingAction) return;
-    const action = pendingAction;
-    setPendingAction(null);
-    try {
-      await updateStatusMutation.mutateAsync({
-        status: action,
-        note:
-          resolutionNote.trim() ||
-          (action === "CLOSED" ? "Citizen confirmed resolution" : "Citizen disputed resolution"),
-      });
-      setResolutionNote("");
-      toaster.success(
-        action === "CLOSED" ? "Resolution confirmed" : "Grievance reopened"
-      );
-    } catch (err) {
-      toaster.error(err instanceof Error ? err.message : t("error"));
-    }
-  };
-
   return (
     <div className="space-y-6">
       <nav aria-label="Breadcrumb">
-        <Link href="/citizen/grievances" className="text-sm font-medium text-primary hover:underline">
-          ← {t("back")} to {t("my.grievances")}
+        <Link
+          href="/citizen/grievances"
+          className="text-sm font-medium text-primary hover:underline"
+        >
+          Back to {t("my.grievances")}
         </Link>
       </nav>
 
@@ -139,6 +127,12 @@ export default function GrievanceDetailPage({
           <SlaRiskBadge risk={slaRisk} />
         </div>
       </div>
+
+      {grievance.sensitive && (
+        <div className="rounded-lg border border-amber-300 bg-amber-50 p-4 text-xs text-amber-950">
+          This grievance is marked sensitive. It is handled by authorized reviewers and cannot be downgraded or auto-closed.
+        </div>
+      )}
 
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <div className="card p-4">
@@ -168,63 +162,117 @@ export default function GrievanceDetailPage({
             Location
           </p>
           <p className="mt-1 text-sm font-medium text-foreground">
-            {[grievance.locality, grievance.taluka].filter(Boolean).join(", ") || "Not specified"}
+            {[grievance.locality, grievance.taluka].filter(Boolean).join(", ") ||
+              "Not specified"}
           </p>
         </div>
       </div>
 
       <div className="card p-6">
-        <h2 className="text-base font-semibold text-foreground mb-2">
+        <h2 className="mb-2 text-base font-semibold text-foreground">
           Original Complaint
         </h2>
         <p className="whitespace-pre-line text-sm text-foreground">
-          {grievance.original_text || grievance.normalized_text_en || "—"}
+          {grievance.original_text || grievance.normalized_text_en || "Not provided"}
         </p>
       </div>
 
       {grievance.ai_summary && <AiSuggestionBanner text={grievance.ai_summary} />}
 
-      {canConfirmOrDispute && (
-        <div className="card border-emerald-200 bg-emerald-50/50 p-6 space-y-4">
-          <div>
-            <h2 className="text-base font-semibold text-foreground">
-              {t("confirm.resolution")}
-            </h2>
-            <p className="text-sm text-muted-foreground">
-              This grievance has been marked resolved. Confirm if the repair is satisfactory, or dispute to reopen the same grievance ID.
-            </p>
-          </div>
-          <div>
-            <Label htmlFor="citizen-resolution-note">{t("note")} (optional)</Label>
-            <Input
-              id="citizen-resolution-note"
-              value={resolutionNote}
-              onChange={(e) => setResolutionNote(e.target.value)}
-              placeholder="Add comments on the resolution..."
-            />
-          </div>
-          <div className="flex flex-wrap gap-3">
-            <Button
-              onClick={() => setPendingAction("CLOSED")}
-              disabled={updateStatusMutation.isPending}
-            >
-              {t("confirm.resolution")}
-            </Button>
-            <Button
-              variant="outline"
-              onClick={() => setPendingAction("REOPENED")}
-              disabled={updateStatusMutation.isPending}
-            >
-              {t("dispute")}
-            </Button>
-          </div>
-        </div>
-      )}
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+        <section className="card p-6 space-y-3" aria-labelledby="escalation-heading">
+          <h2 id="escalation-heading" className="text-base font-semibold text-foreground">
+            {t("escalation")} History (Level {grievance.escalation_level})
+          </h2>
+          {escalationsQuery.isLoading ? (
+            <p className="text-sm text-muted-foreground">{t("loading")}</p>
+          ) : escalationsQuery.isError ? (
+            <p className="text-sm text-destructive">{escalationsQuery.error.message}</p>
+          ) : escalations.length === 0 ? (
+            <p className="text-sm text-muted-foreground">No escalations recorded.</p>
+          ) : (
+            <ul className="space-y-3">
+              {escalations.map((esc) => (
+                <li
+                  key={esc.escalation_id}
+                  className="rounded-md border border-border bg-muted/40 p-3 text-sm"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-semibold text-foreground">
+                      Level {esc.level}
+                    </span>
+                    <span className="text-xs uppercase text-muted-foreground">
+                      {esc.triggered_by}
+                    </span>
+                  </div>
+                  <p className="mt-1 text-muted-foreground">{esc.reason}</p>
+                  {esc.created_at && (
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      {new Date(esc.created_at).toLocaleString()}
+                    </p>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+
+        <section className="card p-6 space-y-3" aria-labelledby="evidence-heading">
+          <h2 id="evidence-heading" className="text-base font-semibold text-foreground">
+            {t("evidence")} {t("verdict")}
+          </h2>
+          {evidenceQuery.isLoading ? (
+            <p className="text-sm text-muted-foreground">{t("loading")}</p>
+          ) : evidenceQuery.isError ? (
+            <p className="text-sm text-destructive">{evidenceQuery.error.message}</p>
+          ) : !evidence ? (
+            <p className="text-sm text-muted-foreground">No evidence submitted yet.</p>
+          ) : (
+            <div className="space-y-2 text-sm">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-muted-foreground">Current Verdict</span>
+                <span className="rounded border border-border bg-muted px-2 py-0.5 text-xs font-semibold text-foreground">
+                  {evidence.verdict}
+                </span>
+              </div>
+              {evidence.checked_at && (
+                <p className="text-xs text-muted-foreground">
+                  Checked {new Date(evidence.checked_at).toLocaleString()}
+                </p>
+              )}
+              {evidence.reasons && evidence.reasons.length > 0 && (
+                <ul className="list-disc space-y-1 pl-5 text-xs text-muted-foreground">
+                  {evidence.reasons.map((r, i) => (
+                    <li key={i}>{r}</li>
+                  ))}
+                </ul>
+              )}
+              {evidence.uncertain && evidence.uncertain.length > 0 && (
+                <ul className="list-disc space-y-1 pl-5 text-xs text-muted-foreground">
+                  {evidence.uncertain.map((u, i) => (
+                    <li key={i}>{u}</li>
+                  ))}
+                </ul>
+              )}
+              {evidence.suspicious && evidence.suspicious.length > 0 && (
+                <ul className="list-disc space-y-1 pl-5 text-xs text-red-800">
+                  {evidence.suspicious.map((s, i) => (
+                    <li key={i}>{s}</li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+        </section>
+      </div>
 
       <div className="card p-6">
-        <h2 className="text-base font-semibold text-foreground mb-4">
+        <h2 className="mb-4 text-base font-semibold text-foreground">
           {t("timeline")}
         </h2>
+        <p className="mb-4 text-xs text-muted-foreground">
+          Status updates are read-only for citizens and are recorded by authorized department officers.
+        </p>
         {timeline.length === 0 ? (
           <p className="text-sm text-muted-foreground">{t("no.data")}</p>
         ) : (
@@ -254,25 +302,6 @@ export default function GrievanceDetailPage({
           </ol>
         )}
       </div>
-
-      <ConfirmDialog
-        open={pendingAction !== null}
-        title={
-          pendingAction === "CLOSED"
-            ? "Confirm Grievance Resolution?"
-            : "Dispute & Reopen Grievance?"
-        }
-        description={
-          pendingAction === "CLOSED"
-            ? "This will mark the grievance as CLOSED."
-            : "This will reopen the same grievance ID for further review and escalation."
-        }
-        confirmLabel={pendingAction === "CLOSED" ? t("confirm.resolution") : t("dispute")}
-        destructive={pendingAction === "REOPENED"}
-        loading={updateStatusMutation.isPending}
-        onConfirm={handleConfirmAction}
-        onCancel={() => setPendingAction(null)}
-      />
     </div>
   );
 }

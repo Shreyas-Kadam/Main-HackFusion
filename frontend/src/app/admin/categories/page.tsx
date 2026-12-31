@@ -14,7 +14,7 @@ export default function CategoriesPage() {
 
   const deptMap = useMemo(() => {
     const items = departmentsQuery.data?.data?.items || [];
-    return new Map(items.map((d) => [d.id, `${d.code} — ${d.name}`]));
+    return new Map(items.map((d) => [d.id, `${d.code}: ${d.name}`]));
   }, [departmentsQuery.data]);
 
   if (categoriesQuery.isLoading) {
@@ -77,7 +77,7 @@ export default function CategoriesPage() {
                     <td className="px-4 py-3 text-muted-foreground">
                       {(c.department_id && deptMap.get(c.department_id)) ||
                         c.department_id ||
-                        "—"}
+                        "None"}
                     </td>
                     <td className="px-4 py-3">{c.sla_days}</td>
                     <td className="px-4 py-3">

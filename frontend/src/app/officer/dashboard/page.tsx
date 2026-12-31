@@ -10,8 +10,9 @@ import {
   useUnconfirmed,
 } from "@/hooks";
 import { useLang } from "@/lib/i18n";
+import { useRealtime } from "@/hooks/realtime";
 import { ErrorBanner, PageLoadingSkeleton } from "@/components/shared";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { toaster } from "@/components/ui/sonner";
 
 export default function OfficerDashboard() {
@@ -23,6 +24,11 @@ export default function OfficerDashboard() {
   const unconfirmedQuery = useUnconfirmed(token);
   const recurrenceQuery = useRecurrence(token);
   const decideRecurrence = useDecideRecurrence(token);
+
+  useRealtime(
+    profile?.id ? [`staff:${profile.id}`] : [],
+    [["analytics", token], ["reviews", token], ["unconfirmed"], ["recurrence"]]
+  );
 
   if (summaryQuery.isLoading) {
     return <PageLoadingSkeleton />;
@@ -75,13 +81,14 @@ export default function OfficerDashboard() {
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
-          <Link href="/officer/queue">
-            <Button size="sm">{t("queue")}</Button>
+          <Link href="/officer/queue" className={buttonVariants({ size: "sm" })}>
+            {t("queue")}
           </Link>
-          <Link href="/officer/reviews">
-            <Button size="sm" variant="outline">
-              {t("reviews")} ({pendingReviews.length})
-            </Button>
+          <Link
+            href="/officer/reviews"
+            className={buttonVariants({ size: "sm", variant: "outline" })}
+          >
+            {t("reviews")} ({pendingReviews.length})
           </Link>
         </div>
       </div>
@@ -99,7 +106,7 @@ export default function OfficerDashboard() {
           <p className="text-xs font-semibold uppercase text-muted-foreground">
             {t("open.grievances")}
           </p>
-          <p className="mt-2 text-3xl font-bold text-blue-700">
+          <p className="mt-2 text-3xl font-bold text-primary">
             {summary.open_grievances}
           </p>
         </div>
@@ -123,14 +130,14 @@ export default function OfficerDashboard() {
           <p className="text-xs font-semibold uppercase text-muted-foreground">
             {t("pending.reviews")}
           </p>
-          <p className="mt-2 text-3xl font-bold text-indigo-700">
+          <p className="mt-2 text-3xl font-bold text-foreground">
             {pendingReviews.length}
           </p>
         </div>
       </div>
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-        <section className="card p-5 space-y-3" aria-labelledby="unconfirmed-heading">
+        <section className="card space-y-3 p-5" aria-labelledby="unconfirmed-heading">
           <h2 id="unconfirmed-heading" className="text-base font-semibold text-foreground">
             Unconfirmed Repairs Queue ({unconfirmed.length})
           </h2>
@@ -144,7 +151,7 @@ export default function OfficerDashboard() {
                 <Link
                   key={u.grievance_id}
                   href={`/officer/grievances/${u.grievance_id}`}
-                  className="flex items-center justify-between rounded-lg border border-border p-3 text-sm hover:bg-muted/50"
+                  className="flex items-center justify-between rounded-md border border-border p-3 text-sm hover:bg-muted/50"
                 >
                   <span className="font-mono font-semibold text-primary">
                     {u.tracking_no}
@@ -158,7 +165,7 @@ export default function OfficerDashboard() {
           )}
         </section>
 
-        <section className="card p-5 space-y-3" aria-labelledby="recurrence-heading">
+        <section className="card space-y-3 p-5" aria-labelledby="recurrence-heading">
           <h2 id="recurrence-heading" className="text-base font-semibold text-foreground">
             {t("recurrence")} Proposals ({recurrence.length})
           </h2>
@@ -171,14 +178,14 @@ export default function OfficerDashboard() {
               {recurrence.map((f) => (
                 <div
                   key={f.finding_id}
-                  className="rounded-lg border border-border p-3 text-sm space-y-2"
+                  className="space-y-2 rounded-md border border-border p-3 text-sm"
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-semibold text-foreground">
                       {f.locality}, {f.taluka}
                     </span>
-                    <span className="rounded bg-muted px-2 py-0.5 text-xs font-medium uppercase">
-                      {f.finding} · {f.officer_decision}
+                    <span className="rounded border border-border bg-muted px-2 py-0.5 text-xs font-medium uppercase">
+                      {f.finding} | {f.officer_decision}
                     </span>
                   </div>
                   <p className="text-xs text-muted-foreground">{f.reason}</p>

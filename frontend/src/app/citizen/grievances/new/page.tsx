@@ -1,7 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useId, useRef, useState } from "react";
+import { Suspense, useEffect, useId, useRef, useState } from "react";
+import { useSearchParams } from "next/navigation";
 import { useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, CheckCircle2, Mic, MicOff, Upload, WifiOff } from "lucide-react";
 import { useAuth } from "@/components/auth-provider";
@@ -16,7 +17,7 @@ import {
 import { enqueueGrievanceSubmission } from "@/lib/offline-queue";
 import { type Lang, useLang } from "@/lib/i18n";
 import { AiSuggestionBanner } from "@/components/shared";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import {
   Card,
   CardContent,
@@ -31,6 +32,8 @@ import type { IntakeExtraction } from "@/types";
 
 type Step = "intake" | "confirm" | "success";
 
+const MAX_AUDIO_BYTES = 25 * 1024 * 1024;
+
 interface EditedDraft {
   category_id: string;
   taluka: string;
@@ -38,17 +41,20 @@ interface EditedDraft {
   original_text: string;
 }
 
-export default function NewGrievancePage() {
+function NewGrievanceContent() {
   const { token } = useAuth();
   const { lang: appLang, t } = useLang();
+  const searchParams = useSearchParams();
   const queryClient = useQueryClient();
   const categoriesQuery = useCategories(token);
   const categories = categoriesQuery.data?.data?.items || [];
 
+  const resumeSession = searchParams.get("session");
+
   const [step, setStep] = useState<Step>("intake");
   const [text, setText] = useState("");
   const [language, setLanguage] = useState<Lang>(appLang);
-  const [sessionId, setSessionId] = useState<string | null>(null);
+  const [sessionId, setSessionId] = useState<string | null>(resumeSession);
   const [extracted, setExtracted] = useState<IntakeExtraction | null>(null);
   const [edited, setEdited] = useState<EditedDraft>({
     category_id: "",
@@ -62,6 +68,7 @@ export default function NewGrievancePage() {
   const [submitting, setSubmitting] = useState(false);
   const [transcribing, setTranscribing] = useState(false);
   const [recording, setRecording] = useState(false);
+  const [transcriptReady, setTranscriptReady] = useState(false);
   const [transcriptNotice, setTranscriptNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [trackingNo, setTrackingNo] = useState<string | null>(null);
@@ -80,7 +87,14 @@ export default function NewGrievancePage() {
   const confirmTextId = useId();
 
   useEffect(() => {
+    if (resumeSession) {
+      setSessionId(resumeSession);
+    }
+  }, [resumeSession]);
+
+  useEffect(() => {
     if (!token || sessionId) return;
+    if (typeof navigator !== "undefined" && !navigator.onLine) return;
     let active = true;
     (async () => {
       try {
@@ -99,6 +113,12 @@ export default function NewGrievancePage() {
     };
   }, [token, sessionId, language, t]);
 
+  useEffect(() => {
+    return () => {
+      streamRef.current?.getTracks().forEach((tr) => tr.stop());
+    };
+  }, []);
+
   const ensureSession = async (): Promise<string | null> => {
     if (sessionId) return sessionId;
     if (!token) return null;
@@ -110,6 +130,23 @@ export default function NewGrievancePage() {
     return null;
   };
 
+  const skipToManualForm = () => {
+    setExtracted({
+      language,
+      category_id: "",
+      location: {},
+      missing_fields: [],
+    });
+    setEdited({
+      category_id: "",
+      taluka: "",
+      locality: "",
+      original_text: text.trim(),
+    });
+    setError(null);
+    setStep("confirm");
+  };
+
   const handleSendMessage = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!token || !text.trim()) return;
@@ -117,19 +154,7 @@ export default function NewGrievancePage() {
     setError(null);
 
     if (typeof navigator !== "undefined" && !navigator.onLine) {
-      setExtracted({
-        language,
-        category_id: "",
-        location: {},
-        missing_fields: [],
-      });
-      setEdited({
-        category_id: "",
-        taluka: "",
-        locality: "",
-        original_text: text.trim(),
-      });
-      setStep("confirm");
+      skipToManualForm();
       setSubmitting(false);
       return;
     }
@@ -153,14 +178,7 @@ export default function NewGrievancePage() {
       }
     } catch (err) {
       if (err instanceof ApiError && err.status === 0) {
-        setExtracted({ language, category_id: "", location: {} });
-        setEdited({
-          category_id: "",
-          taluka: "",
-          locality: "",
-          original_text: text.trim(),
-        });
-        setStep("confirm");
+        skipToManualForm();
       } else {
         setError(err instanceof Error ? err.message : t("network.error"));
       }
@@ -171,22 +189,36 @@ export default function NewGrievancePage() {
 
   const processAudioFile = async (file: File) => {
     if (!token) return;
+    if (file.size === 0) {
+      setError("Selected audio file is empty.");
+      return;
+    }
+    if (file.size > MAX_AUDIO_BYTES) {
+      setError("Audio file exceeds the 25 MB limit.");
+      return;
+    }
     setTranscribing(true);
     setError(null);
     setTranscriptNotice(null);
+    setTranscriptReady(false);
     try {
       const res = await apiTranscribe(token, file);
       const data = res.data;
       if (data.transcript && data.transcript.trim()) {
         setText(data.transcript);
-        if (data.detected_language === "hi" || data.detected_language === "mr" || data.detected_language === "en") {
+        setTranscriptReady(true);
+        if (
+          data.detected_language === "hi" ||
+          data.detected_language === "mr" ||
+          data.detected_language === "en"
+        ) {
           setLanguage(data.detected_language);
         }
-        toaster.success("Audio transcribed — please review before submitting.");
+        toaster.success("Audio transcribed. Review and edit the text before submitting.");
       } else {
         setTranscriptNotice(
           data.message ||
-            "Voice transcription endpoint is currently in demo/stub mode. Please type or edit your complaint text directly."
+            "Transcription returned no text. Please type your complaint directly."
         );
       }
     } catch (err) {
@@ -238,17 +270,17 @@ export default function NewGrievancePage() {
     const offlinePayload = {
       idempotency_key: idempotencyKey,
       category_id: edited.category_id || undefined,
-      original_text: edited.original_text || text.trim(),
+      original_text: edited.original_text.trim() || text.trim(),
       original_language: language,
-      taluka: edited.taluka || undefined,
-      locality: edited.locality || undefined,
+      taluka: edited.taluka.trim() || undefined,
+      locality: edited.locality.trim() || undefined,
     };
 
     const queueOffline = async () => {
       await enqueueGrievanceSubmission(offlinePayload);
       setQueuedOffline(true);
       setStep("success");
-      toaster.info("Saved offline — will auto-submit when connection returns.");
+      toaster.info("Saved offline. Will submit automatically when connection returns.");
     };
 
     if (typeof navigator !== "undefined" && !navigator.onLine) {
@@ -263,15 +295,17 @@ export default function NewGrievancePage() {
       const res = await apiConfirmIntake(token, sid, {
         idempotency_key: idempotencyKey,
         category_id: edited.category_id || undefined,
-        taluka: edited.taluka || undefined,
-        locality: edited.locality || undefined,
-        original_text: edited.original_text || text.trim(),
+        taluka: edited.taluka.trim() || undefined,
+        locality: edited.locality.trim() || undefined,
+        original_text: edited.original_text.trim() || text.trim(),
       });
       if (res.success && res.data?.tracking_no) {
         setTrackingNo(res.data.tracking_no);
         setCreatedId(res.data.id || null);
         setStep("success");
         queryClient.invalidateQueries({ queryKey: ["grievances"] });
+        queryClient.invalidateQueries({ queryKey: ["analytics"] });
+        queryClient.invalidateQueries({ queryKey: ["drafts"] });
         toaster.success("Grievance submitted");
       } else {
         setError(res.error?.message || t("error"));
@@ -294,13 +328,18 @@ export default function NewGrievancePage() {
           {t("new.grievance")}
         </h1>
         <p className="text-sm text-muted-foreground">
-          Step {step === "intake" ? "1 of 3" : step === "confirm" ? "2 of 3" : "3 of 3"} —{" "}
+          Step {step === "intake" ? "1 of 3" : step === "confirm" ? "2 of 3" : "3 of 3"}:{" "}
           {step === "intake"
             ? "Describe your issue"
             : step === "confirm"
-            ? "Review and confirm extracted fields"
+            ? "Review and confirm fields"
             : "Submission recorded"}
         </p>
+        {resumeSession && step === "intake" && (
+          <p className="mt-1 text-xs text-muted-foreground">
+            Resuming draft session <span className="font-mono">{resumeSession}</span>
+          </p>
+        )}
       </div>
 
       {step === "intake" && (
@@ -309,10 +348,27 @@ export default function NewGrievancePage() {
             <CardHeader>
               <CardTitle>{t("describe")}</CardTitle>
               <CardDescription>
-                Write in English, Hindi, or Marathi, or attach audio. No final grievance is created until you confirm in Step 2.
+                Write in English, Hindi, or Marathi, or upload audio for transcription. No grievance is filed until you confirm in Step 2.
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
+              <div className="flex items-start gap-2.5 rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" aria-hidden="true" />
+                <div className="space-y-1">
+                  <p className="font-semibold">Sensitive complaint notice</p>
+                  <p>
+                    For sensitive matters (harassment, corruption, safety threats, or protected personal issues), you can skip automated extraction and enter details directly in the manual confirmation form. Sensitive cases route to authorized senior reviewers and are never auto-closed.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={skipToManualForm}
+                    className="font-semibold text-amber-950 underline underline-offset-2 hover:text-foreground"
+                  >
+                    Use manual form directly
+                  </button>
+                </div>
+              </div>
+
               <div>
                 <Label htmlFor={langId}>{t("language")}</Label>
                 <select
@@ -328,7 +384,9 @@ export default function NewGrievancePage() {
               </div>
 
               <div>
-                <Label htmlFor={textId}>{t("describe")}</Label>
+                <Label htmlFor={textId}>
+                  {transcriptReady ? "Editable Transcript / Complaint Text" : t("describe")}
+                </Label>
                 <Textarea
                   id={textId}
                   value={text}
@@ -337,11 +395,16 @@ export default function NewGrievancePage() {
                   rows={6}
                   required
                 />
+                {transcriptReady && (
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    Transcript loaded above. Edit any errors before continuing.
+                  </p>
+                )}
               </div>
 
-              <div className="rounded-lg border border-border bg-muted/50 p-3 space-y-2">
+              <div className="space-y-2 rounded-lg border border-border bg-muted/50 p-3">
                 <p className="text-xs font-medium text-foreground">
-                  Voice Input (Audio is sent to Whisper transcription; review and edit before confirming)
+                  Voice Input (multipart upload to /intake/transcribe, max 25 MB)
                 </p>
                 <div className="flex flex-wrap gap-2">
                   <Button
@@ -390,15 +453,13 @@ export default function NewGrievancePage() {
               )}
             </CardContent>
             <CardFooter className="justify-between gap-3">
-              <Link href="/citizen/grievances">
-                <Button type="button" variant="outline">
-                  {t("cancel")}
-                </Button>
-              </Link>
-              <Button
-                type="submit"
-                disabled={submitting || !text.trim()}
+              <Link
+                href="/citizen/grievances"
+                className={buttonVariants({ variant: "outline" })}
               >
+                {t("cancel")}
+              </Link>
+              <Button type="submit" disabled={submitting || !text.trim()}>
                 {submitting ? t("loading") : t("submit")}
               </Button>
             </CardFooter>
@@ -411,7 +472,7 @@ export default function NewGrievancePage() {
           <CardHeader>
             <CardTitle>Confirm Your Grievance</CardTitle>
             <CardDescription>
-              Review and edit the AI-extracted fields before creating your official grievance.
+              Review and edit all fields before submitting your official grievance.
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
@@ -421,7 +482,7 @@ export default function NewGrievancePage() {
               <div className="flex items-start gap-2.5 rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950">
                 <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" aria-hidden="true" />
                 <span>
-                  This complaint was flagged as potentially sensitive. It will route directly to authorised human review and will never be auto-closed.
+                  This complaint was flagged as potentially sensitive. It will route to authorized human review and will never be auto-closed.
                 </span>
               </div>
             )}
@@ -448,7 +509,7 @@ export default function NewGrievancePage() {
                 <option value="">Auto-route / Unspecified</option>
                 {categories.map((c) => (
                   <option key={c.id} value={c.id}>
-                    {c.id} — {c.name} ({c.sla_days}d SLA)
+                    {c.id}: {c.name} ({c.sla_days}d SLA)
                   </option>
                 ))}
               </select>
@@ -485,6 +546,10 @@ export default function NewGrievancePage() {
               />
             </div>
 
+            <p className="text-xs text-muted-foreground">
+              Idempotency key: <code className="rounded bg-muted px-1 py-0.5 font-mono">{idempotencyKey}</code>
+            </p>
+
             {error && (
               <div role="alert" className="rounded-md border border-red-200 bg-red-50 p-3 text-xs text-red-900">
                 {error}
@@ -505,7 +570,7 @@ export default function NewGrievancePage() {
               onClick={handleConfirm}
               disabled={submitting || !edited.original_text.trim()}
             >
-              {submitting ? t("loading") : "Confirm"}
+              {submitting ? t("loading") : "Confirm & Submit"}
             </Button>
           </CardFooter>
         </Card>
@@ -513,7 +578,7 @@ export default function NewGrievancePage() {
 
       {step === "success" && (
         <Card className="text-center">
-          <CardContent className="py-10 space-y-4">
+          <CardContent className="space-y-4 py-10">
             {queuedOffline ? (
               <>
                 <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-amber-100 text-amber-800">
@@ -523,7 +588,7 @@ export default function NewGrievancePage() {
                   Queued for Submission
                 </h2>
                 <p className="mx-auto max-w-md text-sm text-muted-foreground">
-                  You are currently offline. Your grievance has been saved securely in IndexedDB with idempotency key{" "}
+                  You are currently offline. Your grievance is stored locally in IndexedDB with idempotency key{" "}
                   <code className="rounded bg-muted px-1 py-0.5 font-mono text-xs">
                     {idempotencyKey}
                   </code>{" "}
@@ -541,7 +606,7 @@ export default function NewGrievancePage() {
                 <p className="text-sm text-muted-foreground">
                   Save this tracking number to follow your grievance status and timeline.
                 </p>
-                <div className="mx-auto inline-block rounded-lg border border-border bg-muted px-5 py-3 font-mono text-lg font-bold text-primary">
+                <div className="mx-auto inline-block rounded-md border border-border bg-muted px-5 py-3 font-mono text-lg font-bold text-primary">
                   {trackingNo}
                 </div>
               </>
@@ -549,19 +614,35 @@ export default function NewGrievancePage() {
 
             <div className="flex flex-wrap justify-center gap-3 pt-4">
               {createdId && (
-                <Link href={`/citizen/grievances/${createdId}`}>
-                  <Button>View Grievance Details</Button>
+                <Link
+                  href={`/citizen/grievances/${createdId}`}
+                  className={buttonVariants()}
+                >
+                  View Grievance Details
                 </Link>
               )}
-              <Link href="/citizen/grievances">
-                <Button variant={createdId ? "outline" : "default"}>
-                  {t("my.grievances")}
-                </Button>
+              <Link
+                href="/citizen/grievances"
+                className={buttonVariants({ variant: createdId ? "outline" : "default" })}
+              >
+                {t("my.grievances")}
               </Link>
             </div>
           </CardContent>
         </Card>
       )}
     </div>
+  );
+}
+
+export default function NewGrievancePage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="p-6 text-sm text-muted-foreground">Loading form...</div>
+      }
+    >
+      <NewGrievanceContent />
+    </Suspense>
   );
 }

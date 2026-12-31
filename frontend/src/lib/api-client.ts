@@ -4,6 +4,7 @@
  */
 
 import type {
+  AdminDashboardData,
   AdminHealthData,
   AdminUserItem,
   AnalyticsSummary,
@@ -125,10 +126,15 @@ function extractErrorDetail(body: unknown, status: number): { message: string; c
   return { message: `API error ${status}` };
 }
 
+interface RequestOptions {
+  skipUnauthorizedEvent?: boolean;
+}
+
 async function request<T>(
   path: string,
   options: RequestInit = {},
-  token?: string
+  token?: string,
+  reqOpts: RequestOptions = {}
 ): Promise<T> {
   const headers: Record<string, string> = {
     ...((options.headers as Record<string, string>) || {}),
@@ -146,7 +152,7 @@ async function request<T>(
   try {
     res = await fetch(`${API_URL}${path}`, { ...options, headers });
   } catch {
-    throw new ApiError(0, "Network failure — unable to reach the backend", "NETWORK_ERROR");
+    throw new ApiError(0, "Network failure: unable to reach the backend", "NETWORK_ERROR");
   }
 
   if (!res.ok) {
@@ -158,7 +164,11 @@ async function request<T>(
     }
     const { message, code } = extractErrorDetail(parsed, res.status);
 
-    if (res.status === 401 && typeof window !== "undefined") {
+    if (
+      res.status === 401 &&
+      !reqOpts.skipUnauthorizedEvent &&
+      typeof window !== "undefined"
+    ) {
       window.dispatchEvent(new CustomEvent("hf:unauthorized", { detail: { path, message } }));
     }
 
@@ -198,8 +208,11 @@ export async function apiHealth(): Promise<ApiEnvelope<AdminHealthData>> {
 }
 
 /* ---------- Auth ---------- */
-export async function apiMe(token: string): Promise<ApiEnvelope<MeData>> {
-  const data = await request<ApiEnvelope<MeData>>("/api/v1/me", {}, token);
+export async function apiMe(
+  token: string,
+  opts?: RequestOptions
+): Promise<ApiEnvelope<MeData>> {
+  const data = await request<ApiEnvelope<MeData>>("/api/v1/me", {}, token, opts);
   return normalize(data);
 }
 
@@ -741,23 +754,31 @@ export async function apiGetNotifications(
   cursor?: string
 ): Promise<ApiEnvelope<CursorPage<NotificationItem>>> {
   const q = buildQuery({ limit, cursor });
-  const data = await request<CursorPage<NotificationItem>>(
-    `/api/v1/notifications${q}`,
-    {},
-    token
-  );
-  return normalize(data);
+  const data = await request<
+    ApiEnvelope<CursorPage<NotificationItem>> | CursorPage<NotificationItem>
+  >(`/api/v1/notifications${q}`, {}, token);
+  const env = normalize(data);
+  if (env.data && Array.isArray(env.data.items)) {
+    env.data = {
+      ...env.data,
+      items: env.data.items.map((item) => ({
+        ...item,
+        id: item.id || item.notification_id || "",
+        notification_id: item.notification_id || item.id,
+      })),
+    };
+  }
+  return env;
 }
 
 export async function apiMarkNotificationRead(
   token: string,
   notificationId: string
-): Promise<ApiEnvelope<{ notification_id: string; status: string; message?: string }>> {
-  const data = await request<{ notification_id: string; status: string; message?: string }>(
-    `/api/v1/notifications/${notificationId}/read`,
-    { method: "POST" },
-    token
-  );
+): Promise<ApiEnvelope<{ notification_id: string; status: string; read_at?: string | null; message?: string }>> {
+  const data = await request<
+    ApiEnvelope<{ notification_id: string; status: string; read_at?: string | null; message?: string }>
+    | { notification_id: string; status: string; read_at?: string | null; message?: string }
+  >(`/api/v1/notifications/${notificationId}/read`, { method: "POST" }, token);
   return normalize(data);
 }
 
@@ -768,21 +789,34 @@ export async function apiListIncidents(
   cursor?: string
 ): Promise<ApiEnvelope<CursorPage<IncidentItem>>> {
   const q = buildQuery({ limit, cursor });
-  const data = await request<CursorPage<IncidentItem>>(
-    `/api/v1/incidents${q}`,
-    {},
-    token
-  );
-  return normalize(data);
+  const data = await request<
+    ApiEnvelope<CursorPage<IncidentItem>> | CursorPage<IncidentItem>
+  >(`/api/v1/incidents${q}`, {}, token);
+  const env = normalize(data);
+  if (env.data && Array.isArray(env.data.items)) {
+    env.data = {
+      ...env.data,
+      items: env.data.items.map((item) => ({
+        ...item,
+        id: item.id || item.incident_id || "",
+        incident_id: item.incident_id || item.id,
+      })),
+    };
+  }
+  return env;
 }
 
 export async function apiLinkIncident(
   token: string,
-  incidentId: string
-): Promise<ApiEnvelope<{ incident_id: string; message?: string }>> {
-  const data = await request<{ incident_id: string; message?: string }>(
+  incidentId: string,
+  grievanceId: string
+): Promise<ApiEnvelope<{ incident_id: string; grievance_id: string; linked: boolean; grievance_count?: number; message?: string }>> {
+  const data = await request<
+    ApiEnvelope<{ incident_id: string; grievance_id: string; linked: boolean; grievance_count?: number; message?: string }>
+    | { incident_id: string; grievance_id: string; linked: boolean; grievance_count?: number; message?: string }
+  >(
     `/api/v1/incidents/${incidentId}/link`,
-    { method: "POST" },
+    { method: "POST", body: JSON.stringify({ grievance_id: grievanceId }) },
     token
   );
   return normalize(data);
@@ -790,11 +824,15 @@ export async function apiLinkIncident(
 
 export async function apiUnlinkIncident(
   token: string,
-  incidentId: string
-): Promise<ApiEnvelope<{ incident_id: string; message?: string }>> {
-  const data = await request<{ incident_id: string; message?: string }>(
+  incidentId: string,
+  grievanceId: string
+): Promise<ApiEnvelope<{ incident_id: string; grievance_id: string; linked: boolean; was_linked?: boolean; grievance_count?: number; message?: string }>> {
+  const data = await request<
+    ApiEnvelope<{ incident_id: string; grievance_id: string; linked: boolean; was_linked?: boolean; grievance_count?: number; message?: string }>
+    | { incident_id: string; grievance_id: string; linked: boolean; was_linked?: boolean; grievance_count?: number; message?: string }
+  >(
     `/api/v1/incidents/${incidentId}/unlink`,
-    { method: "POST" },
+    { method: "POST", body: JSON.stringify({ grievance_id: grievanceId }) },
     token
   );
   return normalize(data);
@@ -807,19 +845,28 @@ export async function apiListOfficers(
   cursor?: string
 ): Promise<ApiEnvelope<CursorPage<OfficerItem>>> {
   const q = buildQuery({ limit, cursor });
-  const data = await request<CursorPage<OfficerItem>>(
-    `/api/v1/officers${q}`,
-    {},
-    token
-  );
-  return normalize(data);
+  const data = await request<
+    ApiEnvelope<CursorPage<OfficerItem>> | CursorPage<OfficerItem>
+  >(`/api/v1/officers${q}`, {}, token);
+  const env = normalize(data);
+  if (env.data && Array.isArray(env.data.items)) {
+    env.data = {
+      ...env.data,
+      items: env.data.items.map((item) => ({
+        ...item,
+        id: item.id || item.officer_id || item.profile_id || "",
+        officer_id: item.officer_id || item.id,
+      })),
+    };
+  }
+  return env;
 }
 
 /* ---------- Admin ---------- */
 export async function apiAdminDashboard(
   token: string
-): Promise<ApiEnvelope<{ message?: string }>> {
-  const data = await request<{ message?: string }>("/api/v1/admin/dashboard", {}, token);
+): Promise<ApiEnvelope<AdminDashboardData>> {
+  const data = await request<AdminDashboardData>("/api/v1/admin/dashboard", {}, token);
   return normalize(data);
 }
 

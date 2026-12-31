@@ -1,8 +1,8 @@
 "use client";
 
-import { useId, useState } from "react";
+import { Suspense, useEffect, useId, useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { ShieldCheck } from "lucide-react";
 import { useAuth } from "@/components/auth-provider";
 import { getRoleDashboardPath } from "@/lib/auth";
@@ -19,7 +19,16 @@ import {
 } from "@/components/ui/card";
 import { Input, Label } from "@/components/ui/input";
 
-export default function LoginPage() {
+const DEMO_ENABLED = process.env.NEXT_PUBLIC_DEMO_MODE === "true";
+
+const DEMO_ACCOUNTS = [
+  { label: "Citizen", email: "citizen@demo.in", token: "mock-dev-token" },
+  { label: "Officer", email: "officer@demo.in", token: "mock-officer-token" },
+  { label: "Senior Officer", email: "senior@demo.in", token: "mock-senior-token" },
+  { label: "Admin", email: "admin@demo.in", token: "mock-admin-token" },
+];
+
+function LoginContent() {
   const {
     isAuthenticated,
     role,
@@ -27,7 +36,9 @@ export default function LoginPage() {
     signInWithGoogle,
     signInWithEmail,
     signUpWithEmail,
+    signInWithDemoToken,
     logout,
+    authError,
     loading: authLoading,
   } = useAuth();
   const [mode, setMode] = useState<"signin" | "signup">("signin");
@@ -39,10 +50,18 @@ export default function LoginPage() {
   const [notice, setNotice] = useState<string | null>(null);
   const { lang, setLang, t } = useLang();
   const router = useRouter();
+  const searchParams = useSearchParams();
 
   const nameId = useId();
   const emailId = useId();
   const passwordId = useId();
+
+  useEffect(() => {
+    const callbackError = searchParams.get("error");
+    if (callbackError) {
+      setError(callbackError);
+    }
+  }, [searchParams]);
 
   const handleGoogleSignIn = async () => {
     setSubmitting(true);
@@ -52,6 +71,19 @@ export default function LoginPage() {
       await signInWithGoogle();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Google sign-in failed");
+      setSubmitting(false);
+    }
+  };
+
+  const handleDemoSignIn = async (demoToken: string) => {
+    setSubmitting(true);
+    setError(null);
+    setNotice(null);
+    try {
+      await signInWithDemoToken(demoToken);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("network.error"));
+    } finally {
       setSubmitting(false);
     }
   };
@@ -84,20 +116,22 @@ export default function LoginPage() {
   };
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-background p-4">
+    <div className="flex min-h-[calc(100vh-4rem)] items-center justify-center bg-background p-4">
       <div className="w-full max-w-md space-y-5">
         <div className="flex items-start justify-between gap-4">
-          <div className="flex items-center gap-2.5">
-            <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-primary text-primary-foreground">
+          <Link href="/" className="flex items-center gap-2.5">
+            <div className="flex h-10 w-10 items-center justify-center rounded-md bg-primary text-primary-foreground">
               <ShieldCheck className="h-5 w-5" aria-hidden="true" />
             </div>
             <div>
               <h1 className="text-xl font-bold tracking-tight text-foreground">
                 {t("app.name")}
               </h1>
-              <p className="text-xs text-muted-foreground">{t("app.tagline")}</p>
+              <p className="text-xs text-muted-foreground">
+                Civic Grievance Redressal Portal
+              </p>
             </div>
-          </div>
+          </Link>
 
           <div
             className="flex items-center rounded-md border border-border bg-muted p-0.5"
@@ -112,7 +146,7 @@ export default function LoginPage() {
                 aria-pressed={lang === code}
                 className={`rounded px-2 py-1 text-xs font-semibold uppercase ${
                   lang === code
-                    ? "bg-card text-primary shadow-xs"
+                    ? "bg-card text-primary"
                     : "text-muted-foreground hover:text-foreground"
                 }`}
               >
@@ -155,7 +189,7 @@ export default function LoginPage() {
             <CardHeader>
               <CardTitle>{mode === "signin" ? t("sign.in") : "Create Account"}</CardTitle>
               <CardDescription>
-                Sign in with Google or your Supabase account. Roles are assigned strictly on the server.
+                Sign in with Google or your email account. Roles are verified strictly on the server.
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
@@ -241,12 +275,12 @@ export default function LoginPage() {
                   </div>
                 )}
 
-                {error && (
+                {(error || authError) && (
                   <div
                     role="alert"
                     className="rounded-md border border-red-200 bg-red-50 p-3 text-xs text-red-900"
                   >
-                    {error}
+                    {error || authError}
                   </div>
                 )}
 
@@ -262,6 +296,37 @@ export default function LoginPage() {
                     : "Sign up"}
                 </Button>
               </form>
+
+              {DEMO_ENABLED && (
+                <div className="rounded-md border border-amber-200 bg-amber-50 p-3">
+                  <p className="text-xs font-semibold text-amber-950">
+                    {t("demo.notice")}
+                  </p>
+                  <p className="mt-1 text-xs text-amber-900">
+                    Use a labeled test account (accepted only when the backend runs with APP_ENV=development and DEMO_MODE=true).
+                  </p>
+                  <div className="mt-3 grid grid-cols-2 gap-2">
+                    {DEMO_ACCOUNTS.map((acct) => (
+                      <Button
+                        key={acct.token}
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={submitting}
+                        onClick={() => handleDemoSignIn(acct.token)}
+                        className="flex-col items-start gap-0.5 bg-card py-2 text-left"
+                      >
+                        <span className="text-xs font-semibold text-foreground">
+                          {acct.label}
+                        </span>
+                        <span className="text-[11px] font-normal text-muted-foreground">
+                          {acct.email}
+                        </span>
+                      </Button>
+                    ))}
+                  </div>
+                </div>
+              )}
             </CardContent>
             <CardFooter className="flex-col gap-3">
               <button
@@ -288,5 +353,19 @@ export default function LoginPage() {
         )}
       </div>
     </div>
+  );
+}
+
+export default function LoginPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="flex min-h-screen items-center justify-center bg-background p-4">
+          <p className="text-sm text-muted-foreground">Loading...</p>
+        </div>
+      }
+    >
+      <LoginContent />
+    </Suspense>
   );
 }
