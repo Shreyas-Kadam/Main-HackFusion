@@ -89,6 +89,19 @@ async def lifespan(app: FastAPI):
     await scheduler.stop()
 
 
+def _parse_cors_origins(*raw_values: str) -> list[str]:
+    """Split comma-separated CORS origin settings into a deduplicated list."""
+    origins: list[str] = []
+    seen: set[str] = set()
+    for raw in raw_values:
+        for item in (raw or "").split(","):
+            origin = item.strip().rstrip("/")
+            if origin and origin not in seen:
+                seen.add(origin)
+                origins.append(origin)
+    return origins
+
+
 def create_app() -> FastAPI:
     """Build and configure the FastAPI application."""
     settings = get_settings()
@@ -105,7 +118,7 @@ def create_app() -> FastAPI:
     # CORS
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=[settings.frontend_origin, settings.cors_origins],
+        allow_origins=_parse_cors_origins(settings.frontend_origin, settings.cors_origins),
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],

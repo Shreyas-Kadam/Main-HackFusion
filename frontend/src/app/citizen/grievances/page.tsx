@@ -15,7 +15,7 @@ import {
   SlaRiskBadge,
   StatusBadge,
 } from "@/components/shared";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { Input, Label } from "@/components/ui/input";
 
 const STATUS_OPTIONS = [
@@ -93,11 +93,12 @@ export default function GrievancesListPage() {
             View, filter, and track all your submitted grievances.
           </p>
         </div>
-        <Link href="/citizen/grievances/new">
-          <Button size="sm">
-            <PlusCircle className="h-4 w-4" aria-hidden="true" />
-            {t("new.grievance")}
-          </Button>
+        <Link
+          href="/citizen/grievances/new"
+          className={buttonVariants({ size: "sm" })}
+        >
+          <PlusCircle className="h-4 w-4" aria-hidden="true" />
+          {t("new.grievance")}
         </Link>
       </div>
 
@@ -147,8 +148,8 @@ export default function GrievancesListPage() {
           title={t("no.data")}
           description="No grievances match the current filter."
           action={
-            <Link href="/citizen/grievances/new">
-              <Button>{t("new.grievance")}</Button>
+            <Link href="/citizen/grievances/new" className={buttonVariants()}>
+              {t("new.grievance")}
             </Link>
           }
         />
@@ -181,7 +182,7 @@ export default function GrievancesListPage() {
                   <p className="text-xs text-muted-foreground">
                     Submitted {new Date(g.submitted_at).toLocaleString()}
                     {g.sla_due_at
-                      ? ` · SLA due ${new Date(g.sla_due_at).toLocaleDateString()}`
+                      ? ` | SLA due ${new Date(g.sla_due_at).toLocaleDateString()}`
                       : ""}
                   </p>
                 </div>

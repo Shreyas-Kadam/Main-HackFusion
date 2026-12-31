@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from typing import Annotated
+from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -15,7 +16,11 @@ from app.api.deps import (
 )
 from app.models.audit import AuditLog
 from app.models.grievance import Grievance
-from app.models.user import Profile
+from app.models.user import Department, OfficerProfile, Profile
+from app.policy.authorize import authorize
+from app.repositories.user import get_officer_profile, get_profile_by_id
+from app.schemas.auth import AdminUserRoleUpdate
+from app.services.audit import write_audit
 
 router = APIRouter(tags=["admin"])
 
@@ -69,6 +74,161 @@ async def list_users(
             }
             for u in rows
         ],
+    }
+
+
+def _serialize_officer_profile(officer: OfficerProfile | None) -> dict | None:
+    if officer is None:
+        return None
+    return {
+        "id": str(officer.id),
+        "department_id": str(officer.department_id) if officer.department_id else None,
+        "officer_level": officer.officer_level,
+        "can_review_sensitive": bool(officer.can_review_sensitive),
+        "is_department_head": bool(officer.is_department_head),
+    }
+
+
+@router.patch("/users/{user_id}/role")
+async def update_user_role(
+    user_id: UUID,
+    payload: AdminUserRoleUpdate,
+    profile: Annotated[Profile, Depends(require_role(["admin"]))],
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    """Promote/demote a user and manage officer department/level scope (admin only)."""
+    try:
+        await authorize(
+            actor_type="admin",
+            actor_id=str(profile.id),
+            action="manage_officers",
+            db=db,
+        )
+    except PermissionError:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="insufficient_role",
+        )
+
+    if user_id == profile.id and payload.role != "admin":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="cannot_demote_self",
+        )
+
+    target = await get_profile_by_id(db, user_id)
+    if target is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="user_not_found",
+        )
+
+    existing_officer = await get_officer_profile(db, target.id)
+    before_state = {
+        "role": target.role,
+        "officer_profile": _serialize_officer_profile(existing_officer),
+    }
+
+    updated_officer: OfficerProfile | None = existing_officer
+    if payload.role == "officer":
+        raw_dept_id = (
+            payload.department_id
+            if payload.department_id is not None
+            else (str(existing_officer.department_id) if existing_officer and existing_officer.department_id else None)
+        )
+        if not raw_dept_id:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="department_id_required",
+            )
+        try:
+            dept_uuid = UUID(raw_dept_id)
+        except ValueError:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="invalid_department_id",
+            )
+
+        dept = (
+            await db.execute(select(Department).where(Department.id == dept_uuid))
+        ).scalar_one_or_none()
+        if dept is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="department_not_found",
+            )
+        if not dept.is_active:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="department_inactive",
+            )
+
+        officer_level = (
+            payload.officer_level
+            if payload.officer_level is not None
+            else (existing_officer.officer_level if existing_officer else "duty")
+        )
+        can_review_sensitive = (
+            payload.can_review_sensitive
+            if payload.can_review_sensitive is not None
+            else (bool(existing_officer.can_review_sensitive) if existing_officer else False)
+        )
+        is_department_head = (
+            payload.is_department_head
+            if payload.is_department_head is not None
+            else (bool(existing_officer.is_department_head) if existing_officer else False)
+        )
+
+        if existing_officer is None:
+            updated_officer = OfficerProfile(
+                id=target.id,
+                profile_id=target.id,
+                department_id=dept.id,
+                officer_level=officer_level,
+                can_review_sensitive=can_review_sensitive,
+                is_department_head=is_department_head,
+            )
+        else:
+            existing_officer.department_id = dept.id
+            existing_officer.officer_level = officer_level
+            existing_officer.can_review_sensitive = can_review_sensitive
+            existing_officer.is_department_head = is_department_head
+            updated_officer = existing_officer
+        db.add(updated_officer)
+    elif existing_officer is not None:
+        await db.delete(existing_officer)
+        updated_officer = None
+
+    target.role = payload.role
+    db.add(target)
+    await db.flush()
+
+    after_state = {
+        "role": target.role,
+        "officer_profile": _serialize_officer_profile(updated_officer),
+    }
+    await write_audit(
+        db,
+        actor_type="admin",
+        actor_id=profile.id,
+        action="manage_officers",
+        entity_type="profile",
+        entity_id=str(target.id),
+        before_state=before_state,
+        after_state=after_state,
+        reason=payload.reason or "admin_role_update",
+        outcome="SUCCESS",
+    )
+    await db.commit()
+
+    return {
+        "id": str(target.id),
+        "email": target.email,
+        "display_name": target.display_name,
+        "role": target.role,
+        "email_verified_at": target.email_verified_at.isoformat() if target.email_verified_at else None,
+        "created_at": target.created_at.isoformat() if target.created_at else None,
+        "officer_profile": _serialize_officer_profile(updated_officer),
     }
 
 

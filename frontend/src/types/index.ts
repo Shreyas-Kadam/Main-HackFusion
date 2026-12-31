@@ -260,6 +260,7 @@ export interface DraftItem {
 }
 
 export interface PolicyVersion {
+  version_id?: string;
   version_label: string;
   status: string;
   activated_at?: string | null;
@@ -275,6 +276,7 @@ export interface PolicyValidationError {
 export interface PolicyValidateData {
   valid: boolean;
   errors: PolicyValidationError[];
+  content_hash?: string;
 }
 
 export interface PolicyActivateData {
@@ -293,6 +295,7 @@ export interface AnalyticsSummary {
 
 export interface NotificationItem {
   id: string;
+  notification_id?: string;
   recipient_profile_id?: string;
   grievance_id?: string | null;
   event_type?: string;
@@ -306,17 +309,26 @@ export type Notification = NotificationItem;
 
 export interface IncidentItem {
   id: string;
+  incident_id?: string;
   title?: string;
+  category_id?: string | null;
+  taluka?: string | null;
+  locality?: string | null;
   grievance_count?: number;
   status?: string;
+  created_at?: string | null;
 }
 
 export interface OfficerItem {
   id: string;
-  display_name?: string;
+  officer_id?: string;
+  profile_id?: string;
+  display_name?: string | null;
   email?: string;
   department_id?: string | null;
   officer_level?: string;
+  can_review_sensitive?: boolean;
+  is_department_head?: boolean;
 }
 
 export interface AdminUserItem {
@@ -325,22 +337,38 @@ export interface AdminUserItem {
   display_name?: string | null;
   role: UserRole;
   email_verified_at?: string | null;
+  created_at?: string | null;
 }
 
 export interface AuditLogItem {
   id: string;
   actor_type?: string;
+  actor_id?: string | null;
   action?: string;
   entity_type?: string;
   entity_id?: string;
   reason?: string;
+  outcome?: string;
   success?: boolean;
-  created_at?: string;
+  created_at?: string | null;
+}
+
+export interface AdminDashboardData {
+  total_grievances: number;
+  open_grievances: number;
+  resolved_grievances: number;
+  sensitive_grievances: number;
+  breached_sla: number;
+  total_users: number;
+  message?: string;
 }
 
 export interface SystemHealthData {
   status: string;
   service?: string;
+  llm_mode?: string;
+  demo_mode?: boolean;
+  database?: string;
   message?: string;
 }
 

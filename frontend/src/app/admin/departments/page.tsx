@@ -64,7 +64,7 @@ export default function DepartmentsPage() {
                     </td>
                     <td className="px-4 py-3 font-medium text-foreground">{d.name}</td>
                     <td className="px-4 py-3 text-muted-foreground">
-                      {d.jurisdiction || "—"}
+                      {d.jurisdiction || "Not set"}
                     </td>
                     <td className="px-4 py-3">{d.is_active ? "Yes" : "No"}</td>
                   </tr>

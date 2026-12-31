@@ -4,11 +4,12 @@ from __future__ import annotations
 
 from uuid import UUID, uuid4
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.idempotency import idempotent
 from app.graph.runner import run_grievance_workflow
-from app.models.grievance import Grievance
+from app.models.grievance import Grievance, GrievanceCategory
 from app.repositories.grievance import (
     create_grievance,
     get_grievance_by_id,
@@ -23,6 +24,7 @@ from app.schemas.grievance import GrievanceCreate, StatusUpdateRequest
 from app.services.assignment import create_assignment
 from app.services.audit import write_audit
 from app.services.review import create_review_request
+from app.services.status import is_valid_transition
 
 # Map extractor category slugs to seeded category master IDs (C001-C010).
 CATEGORY_SLUG_TO_ID = {
@@ -63,6 +65,29 @@ def map_category_to_seeded_id(category_id: str | None) -> str | None:
     return category_id
 
 
+async def resolve_active_category(
+    session: AsyncSession, category_id: str | None
+) -> GrievanceCategory | None:
+    """Resolve a category id to an active Category Master row.
+
+    Returns None when no category id is supplied. Raises ValueError when the
+    id is supplied but does not resolve to an active category master record -
+    the Category Master is the source of truth for routing, SLA and policy
+    flags, so an unknown or inactive category must not be silently accepted.
+    """
+    if not category_id:
+        return None
+    result = await session.execute(
+        select(GrievanceCategory).where(GrievanceCategory.id == category_id)
+    )
+    category = result.scalar_one_or_none()
+    if category is None:
+        raise ValueError(f"unknown_category: {category_id}")
+    if not category.is_active:
+        raise ValueError(f"category_inactive: {category_id}")
+    return category
+
+
 async def submit_grievance(
     session: AsyncSession,
     *,
@@ -73,10 +98,10 @@ async def submit_grievance(
 ) -> Grievance:
     """Create a grievance with idempotency protection and run the graph."""
 
-    async def _create() -> Grievance:
+    async def _create() -> dict:
         from app.core.clock import async_now as _now
 
-        now = await _now()
+        now = await _now(session=session)
 
         citizen = await get_citizen_profile(session, citizen_id)
         if citizen is None:
@@ -105,9 +130,24 @@ async def submit_grievance(
             session, payload.idempotency_key
         )
         if existing is not None:
-            return existing
+            return {
+                "id": str(existing.id),
+                "tracking_no": existing.tracking_no,
+                "status": existing.status,
+            }
+
+        # Reject blank / whitespace-only complaints: low-information submissions
+        # must not be registered as grievances.
+        if not payload.original_text or not payload.original_text.strip():
+            raise ValueError("original_text_required")
 
         category_id = map_category_to_seeded_id(payload.category_id)
+        if not category_id:
+            raise ValueError("category_id_required")
+
+        # Category Master is the source of truth: an unknown or inactive
+        # category must not be silently accepted.
+        category = await resolve_active_category(session, category_id)
 
         tracking_no = (
             f"HF-{now.strftime('%Y%m%d')}-{uuid4().hex[:8].upper()}"
@@ -117,16 +157,21 @@ async def submit_grievance(
             tracking_no=tracking_no,
             citizen_id=citizen_id,
             category_id=category_id,
-            original_text=payload.original_text,
+            original_text=payload.original_text.strip(),
             normalized_text_en=None,
             original_language=payload.original_language,
             taluka=payload.taluka,
             locality=payload.locality,
             idempotency_key=payload.idempotency_key,
-            sensitive=bool(initial_sensitive),
+            sensitive=bool(initial_sensitive or category.sensitive),
+            identity_hiding=bool(category.identity_hiding),
         )
         await session.commit()
         await session.refresh(grievance)
+
+        # Seed SLA from the Category Master (ground truth) before the graph runs.
+        if category.sla_days is not None:
+            grievance.sla_days = int(category.sla_days)
 
         if run_graph:
             graph_input: dict = {
@@ -262,7 +307,11 @@ async def submit_grievance(
             await session.commit()
             await session.refresh(grievance)
 
-        return grievance
+        return {
+            "id": str(grievance.id),
+            "tracking_no": grievance.tracking_no,
+            "status": grievance.status,
+        }
 
     result = await idempotent(
         scope="grievance:create",
@@ -307,6 +356,11 @@ async def update_status(
     grievance = await get_grievance_by_id(session, grievance_id)
     if grievance is None:
         return None
+    if not is_valid_transition(grievance.status, payload.status):
+        raise ValueError(f"invalid_transition: {grievance.status} -> {payload.status}")
+    # PS critical rule: a sensitive grievance must never be auto-closed.
+    if grievance.sensitive and payload.status in {"RESOLVED", "CLOSED"}:
+        raise ValueError("sensitive_cannot_be_closed")
     return await update_grievance_status(
         session,
         grievance,

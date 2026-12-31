@@ -33,3 +33,14 @@ class PhoneVerificationVerify(BaseModel):
 class MeResponse(BaseModel):
     profile: UserProfile
     needs_phone_verification: bool = False
+
+
+class AdminUserRoleUpdate(BaseModel):
+    """Payload for admin role promotion/demotion and officer scoping."""
+
+    role: Literal["citizen", "officer", "admin"]
+    department_id: str | None = None
+    officer_level: Literal["duty", "supervisor", "senior"] | None = None
+    can_review_sensitive: bool | None = None
+    is_department_head: bool | None = None
+    reason: str | None = Field(default=None, max_length=500)

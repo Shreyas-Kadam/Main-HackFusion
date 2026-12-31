@@ -126,7 +126,7 @@ export default function SLARisksPage() {
                         <SlaRiskBadge risk={riskLabel} />
                       </td>
                       <td className="px-4 py-3 text-xs text-muted-foreground">
-                        {g.sla_due_at ? new Date(g.sla_due_at).toLocaleString() : "—"}
+                        {g.sla_due_at ? new Date(g.sla_due_at).toLocaleString() : "Not set"}
                       </td>
                       <td className="px-4 py-3 text-muted-foreground">
                         {(g.category_id && categoryMap.get(g.category_id)) ||

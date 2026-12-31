@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useAuth } from "@/components/auth-provider";
 import { useActivatePolicy, usePolicyVersions, useValidatePolicy } from "@/hooks";
 import { useLang } from "@/lib/i18n";
@@ -8,7 +8,6 @@ import {
   EmptyState,
   ErrorBanner,
   PageLoadingSkeleton,
-  StubNotice,
 } from "@/components/shared";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -49,9 +48,11 @@ export default function PolicyPage() {
   const activateMutation = useActivatePolicy(token);
 
   const [selectedFiles, setSelectedFiles] = useState<FileList | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [validationState, setValidationState] = useState<{
     valid: boolean;
     errors: PolicyValidationError[];
+    contentHash?: string;
   } | null>(null);
   const [confirmOpen, setConfirmOpen] = useState(false);
 
@@ -81,11 +82,12 @@ export default function PolicyPage() {
       setValidationState({
         valid: Boolean(res.data?.valid),
         errors: res.data?.errors || [],
+        contentHash: res.data?.content_hash,
       });
       if (res.data?.valid) {
         toaster.success("Policy validation passed");
       } else {
-        toaster.error("Policy validation failed — see errors below");
+        toaster.error("Policy validation failed. See errors below.");
       }
     } catch (err) {
       toaster.error(err instanceof Error ? err.message : t("error"));
@@ -99,10 +101,13 @@ export default function PolicyPage() {
       const { files, hash } = await readCsvFiles(selectedFiles);
       const res = await activateMutation.mutateAsync({
         files,
-        content_hash: hash,
+        content_hash: validationState?.contentHash || hash,
       });
       if (res.data?.activated) {
         toaster.success(`Policy activated (${res.data.version || "updated"})`);
+        setValidationState(null);
+        setSelectedFiles(null);
+        if (fileInputRef.current) fileInputRef.current.value = "";
       } else {
         setValidationState({
           valid: false,
@@ -122,18 +127,13 @@ export default function PolicyPage() {
           {t("policy")} Management
         </h1>
         <p className="text-sm text-muted-foreground">
-          Validate and activate policy CSV bundles (departments.csv, fields.csv, rules.csv).
+          Validate and atomically activate policy CSV bundles (departments.csv, fields.csv, rules.csv).
         </p>
       </div>
 
-      <StubNotice
-        title="Backend Activation Status"
-        message="POST /api/v1/policy/validate and /activate parse CSV contents on the server; full transactional persistence in policy/activation.py is partially stubbed."
-      />
-
       <Card>
         <CardHeader>
-          <CardTitle>Upload & Validate Policy CSV Files</CardTitle>
+          <CardTitle>Upload and Validate Policy CSV Files</CardTitle>
           <CardDescription>
             Select one or more policy CSV files. Validation runs before activation is permitted.
           </CardDescription>
@@ -142,6 +142,7 @@ export default function PolicyPage() {
           <div>
             <Label htmlFor="policy-csv-input">Policy CSV Files</Label>
             <input
+              ref={fileInputRef}
               id="policy-csv-input"
               type="file"
               accept=".csv,text/csv"
@@ -172,9 +173,14 @@ export default function PolicyPage() {
             >
               <p className="font-semibold">
                 {validationState.valid
-                  ? "Validation succeeded — ready to activate."
+                  ? "Validation succeeded. Ready to activate."
                   : "Validation rejected:"}
               </p>
+              {validationState.contentHash && (
+                <p className="mt-1 font-mono text-[11px]">
+                  Content hash: {validationState.contentHash}
+                </p>
+              )}
               {validationState.errors.length > 0 && (
                 <ul className="mt-1.5 list-disc space-y-1 pl-4">
                   {validationState.errors.map((err, i) => (
@@ -229,14 +235,16 @@ export default function PolicyPage() {
               </thead>
               <tbody className="divide-y divide-border">
                 {versions.map((v) => (
-                  <tr key={v.version_label}>
+                  <tr key={v.version_id || v.version_label} className="hover:bg-muted/40">
                     <td className="px-4 py-3 font-mono font-semibold">{v.version_label}</td>
-                    <td className="px-4 py-3 uppercase text-xs font-semibold">{v.status}</td>
+                    <td className="px-4 py-3 text-xs font-semibold uppercase">{v.status}</td>
                     <td className="px-4 py-3 font-mono text-xs text-muted-foreground">
                       {v.content_hash}
                     </td>
                     <td className="px-4 py-3 text-muted-foreground">
-                      {v.activated_at ? new Date(v.activated_at).toLocaleString() : "—"}
+                      {v.activated_at
+                        ? new Date(v.activated_at).toLocaleString()
+                        : "Not activated"}
                     </td>
                   </tr>
                 ))}
@@ -249,7 +257,7 @@ export default function PolicyPage() {
       <ConfirmDialog
         open={confirmOpen}
         title="Activate Policy Bundle?"
-        description="Activating a policy snapshot re-evaluates open grievances against the new rules."
+        description="Activating a policy snapshot re-evaluates open grievances against the new rules while preserving completed cases."
         confirmLabel="Activate"
         loading={activateMutation.isPending}
         onConfirm={handleActivate}

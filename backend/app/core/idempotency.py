@@ -31,6 +31,7 @@ async def idempotent[T](
 
     If the database is unavailable, ``run`` is executed without caching.
     """
+    run_started = False
     try:
         async for session in get_db_session():
             result = await session.execute(
@@ -44,6 +45,7 @@ async def idempotent[T](
             if row is not None and row.status == "COMPLETED" and row.response_payload is not None:
                 return row.response_payload  # type: ignore[return-value]
 
+            row_existed = row is not None
             if row is None:
                 row = IdempotencyKey(
                     scope=scope,
@@ -53,6 +55,7 @@ async def idempotent[T](
                 session.add(row)
                 await session.flush()
 
+            run_started = True
             try:
                 if inspect.iscoroutinefunction(run):
                     result_value = await run()
@@ -65,12 +68,20 @@ async def idempotent[T](
                 await session.commit()
                 return result_value
             except Exception:
-                row.status = "FAILED"
-                await session.commit()
+                try:
+                    await session.rollback()
+                    if row_existed:
+                        row.status = "FAILED"
+                        session.add(row)
+                        await session.commit()
+                except (SQLAlchemyError, RuntimeError, OSError):
+                    pass
                 raise
             break
     except (SQLAlchemyError, RuntimeError, OSError):
-        # Database unavailable — execute without idempotency caching
+        if run_started:
+            raise
+        # Database unavailable before execution — execute without idempotency caching
         if inspect.iscoroutinefunction(run):
             return await run()
         return run()

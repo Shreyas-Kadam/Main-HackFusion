@@ -21,6 +21,13 @@ function OfflineQueueSync() {
             `Synced ${result.sent} queued submission${result.sent > 1 ? "s" : ""}`
           );
           queryClient.invalidateQueries({ queryKey: ["grievances"] });
+          queryClient.invalidateQueries({ queryKey: ["analytics"] });
+          queryClient.invalidateQueries({ queryKey: ["drafts"] });
+        }
+        if (result.failed > 0) {
+          toaster.warning(
+            `${result.failed} queued submission${result.failed > 1 ? "s" : ""} could not sync and remain saved locally.`
+          );
         }
       } catch {
         // leave in queue for next reconnect

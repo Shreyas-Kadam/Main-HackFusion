@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useId, useRef, useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useAuth } from "@/components/auth-provider";
 import { apiPhoneStart, apiPhoneVerify } from "@/lib/api-client";
@@ -11,6 +12,8 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Input, Label } from "@/components/ui/input";
 import { toaster } from "@/components/ui/sonner";
 
+const E164_PATTERN = /^\+[1-9]\d{6,14}$/;
+
 export default function PhoneOnboardingPage() {
   const { token, role, isAuthenticated, loading: authLoading, refreshProfile } = useAuth();
   const router = useRouter();
@@ -18,6 +21,7 @@ export default function PhoneOnboardingPage() {
   const [phone, setPhone] = useState("+91");
   const [otp, setOtp] = useState("");
   const [step, setStep] = useState<"phone" | "otp">("phone");
+  const [isMockProvider, setIsMockProvider] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const phoneId = useId();
@@ -58,14 +62,21 @@ export default function PhoneOnboardingPage() {
 
   async function startVerification(e: React.FormEvent) {
     e.preventDefault();
-    if (!phone.trim() || !token) return;
+    const cleaned = phone.trim();
+    if (!cleaned || !token) return;
+    if (!E164_PATTERN.test(cleaned)) {
+      setError("Enter a valid phone number in E.164 format, for example +919876543210.");
+      return;
+    }
     setSubmitting(true);
     setError(null);
     try {
-      const res = await apiPhoneStart(token, phone.trim());
+      const res = await apiPhoneStart(token, cleaned);
       if (res.success) {
+        const mock = res.data?.provider === "mock";
+        setIsMockProvider(mock);
         setStep("otp");
-        toaster.success(`OTP sent (mock mode OTP: 123456)`);
+        toaster.success(mock ? "OTP sent (demo mode OTP: 123456)" : "OTP sent");
       } else {
         setError(res.error?.message || t("error"));
       }
@@ -78,12 +89,17 @@ export default function PhoneOnboardingPage() {
 
   async function verifyOtp(e: React.FormEvent) {
     e.preventDefault();
-    if (!otp.trim() || !token) return;
+    const cleanedOtp = otp.trim();
+    if (!cleanedOtp || !token) return;
+    if (!/^\d{6}$/.test(cleanedOtp)) {
+      setError("Enter the 6-digit numeric verification code.");
+      return;
+    }
     otpAbortRef.current?.abort();
     setSubmitting(true);
     setError(null);
     try {
-      const res = await apiPhoneVerify(token, phone.trim(), otp.trim());
+      const res = await apiPhoneVerify(token, phone.trim(), cleanedOtp);
       if (res.success) {
         await refreshProfile();
         toaster.success("Phone number verified");
@@ -100,94 +116,121 @@ export default function PhoneOnboardingPage() {
 
   if (authLoading || !isAuthenticated) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-background p-4">
+      <div className="flex min-h-screen items-center justify-center bg-background p-4">
         <p className="text-sm text-muted-foreground">{t("loading")}</p>
       </div>
     );
   }
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-background p-4">
-      <Card className="w-full max-w-md">
-        <CardHeader>
-          <CardTitle>Phone Verification</CardTitle>
-          <CardDescription>
-            A unique verified E.164 phone number is required before submitting grievances.
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          {step === "phone" ? (
-            <form onSubmit={startVerification} className="space-y-4">
-              <div className="space-y-1.5">
-                <Label htmlFor={phoneId}>{t("phone")}</Label>
-                <p id={phoneHelpId} className="text-xs text-muted-foreground">
-                  Enter E.164 format, e.g. +919876543210
-                </p>
-                <Input
-                  id={phoneId}
-                  name="phone_e164"
-                  type="tel"
-                  autoComplete="tel"
-                  aria-describedby={phoneHelpId}
-                  value={phone}
-                  onChange={(e) => setPhone(e.target.value)}
-                  placeholder="+919876543210"
-                  required
-                />
-              </div>
-              {error && (
-                <div role="alert" className="rounded-md border border-red-200 bg-red-50 p-3 text-xs text-red-900">
-                  {error}
+    <div className="flex min-h-screen flex-col bg-background text-foreground">
+      <a href="#main-content" className="skip-link">
+        Skip to main content
+      </a>
+      <main id="main-content" tabIndex={-1} className="flex flex-1 items-center justify-center p-4">
+        <Card className="w-full max-w-md">
+          <CardHeader>
+            <CardTitle>Phone Verification</CardTitle>
+            <CardDescription>
+              A unique verified E.164 phone number is required before submitting grievances.
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            {step === "phone" ? (
+              <form onSubmit={startVerification} className="space-y-4">
+                <div className="space-y-1.5">
+                  <Label htmlFor={phoneId}>{t("phone")}</Label>
+                  <p id={phoneHelpId} className="text-xs text-muted-foreground">
+                    Enter E.164 format, e.g. +919876543210
+                  </p>
+                  <Input
+                    id={phoneId}
+                    name="phone_e164"
+                    type="tel"
+                    autoComplete="tel"
+                    aria-describedby={phoneHelpId}
+                    value={phone}
+                    onChange={(e) => setPhone(e.target.value)}
+                    placeholder="+919876543210"
+                    required
+                  />
                 </div>
-              )}
-              <Button type="submit" disabled={submitting} className="w-full">
-                {submitting ? t("loading") : "Send OTP"}
-              </Button>
-            </form>
-          ) : (
-            <form onSubmit={verifyOtp} className="space-y-4">
-              <div className="space-y-1.5">
-                <Label htmlFor={otpId}>Verification Code</Label>
-                <p id={otpHelpId} className="text-xs text-muted-foreground">
-                  Enter the 6-digit OTP sent to {phone} (demo OTP: 123456).
-                </p>
-                <Input
-                  id={otpId}
-                  name="otp"
-                  type="text"
-                  inputMode="numeric"
-                  autoComplete="one-time-code"
-                  pattern="\d{6}"
-                  maxLength={6}
-                  aria-describedby={otpHelpId}
-                  value={otp}
-                  onChange={(e) => setOtp(e.target.value)}
-                  placeholder="123456"
-                  required
-                />
-              </div>
-              {error && (
-                <div role="alert" className="rounded-md border border-red-200 bg-red-50 p-3 text-xs text-red-900">
-                  {error}
+                {error && (
+                  <div
+                    role="alert"
+                    className="rounded-md border border-red-200 bg-red-50 p-3 text-xs text-red-900"
+                  >
+                    {error}
+                  </div>
+                )}
+                <Button type="submit" disabled={submitting} className="w-full">
+                  {submitting ? t("loading") : "Send OTP"}
+                </Button>
+              </form>
+            ) : (
+              <form onSubmit={verifyOtp} className="space-y-4">
+                <div className="space-y-1.5">
+                  <Label htmlFor={otpId}>Verification Code</Label>
+                  <p id={otpHelpId} className="text-xs text-muted-foreground">
+                    Enter the 6-digit OTP sent to {phone}
+                    {isMockProvider ? " (demo OTP: 123456)." : "."}
+                  </p>
+                  <Input
+                    id={otpId}
+                    name="otp"
+                    type="text"
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    pattern="\d{6}"
+                    maxLength={6}
+                    aria-describedby={otpHelpId}
+                    value={otp}
+                    onChange={(e) => setOtp(e.target.value)}
+                    placeholder="123456"
+                    required
+                  />
                 </div>
-              )}
-              <div className="flex gap-2">
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => setStep("phone")}
-                  disabled={submitting}
-                >
-                  {t("back")}
-                </Button>
-                <Button type="submit" disabled={submitting} className="flex-1">
-                  {submitting ? t("loading") : "Verify"}
-                </Button>
-              </div>
-            </form>
-          )}
-        </CardContent>
-      </Card>
+                {error && (
+                  <div
+                    role="alert"
+                    className="rounded-md border border-red-200 bg-red-50 p-3 text-xs text-red-900"
+                  >
+                    {error}
+                  </div>
+                )}
+                <div className="flex gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => setStep("phone")}
+                    disabled={submitting}
+                  >
+                    {t("back")}
+                  </Button>
+                  <Button type="submit" disabled={submitting} className="flex-1">
+                    {submitting ? t("loading") : "Verify"}
+                  </Button>
+                </div>
+              </form>
+            )}
+          </CardContent>
+        </Card>
+      </main>
+      <footer className="border-t border-border bg-card">
+        <div className="mx-auto flex max-w-4xl flex-col gap-2 px-4 py-4 text-xs text-muted-foreground sm:flex-row sm:items-center sm:justify-between sm:px-6">
+          <Link href="/" className="hover:text-foreground hover:underline">
+            Back to Home
+          </Link>
+          <nav aria-label="Legal" className="flex flex-wrap items-center gap-4">
+            <Link href="/privacy" className="hover:text-foreground hover:underline">
+              Privacy Policy
+            </Link>
+            <Link href="/terms" className="hover:text-foreground hover:underline">
+              Terms and Conditions
+            </Link>
+          </nav>
+        </div>
+      </footer>
     </div>
   );
 }

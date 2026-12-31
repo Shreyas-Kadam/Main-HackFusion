@@ -13,7 +13,7 @@ import {
 import { useAuth } from "@/components/auth-provider";
 import type { SocketEvent } from "@/types";
 
-const REALTIME_EVENT_TYPES = [
+export const REALTIME_EVENT_TYPES = [
   "grievance:updated",
   "status:changed",
   "agent:completed",
@@ -24,9 +24,42 @@ const REALTIME_EVENT_TYPES = [
   "workflow:completed",
 ] as const;
 
+const MAX_SEEN_EVENTS = 500;
 const seenEvents = new Set<string>();
 
-export function useRealtime(rooms: string[], queryKeys: readonly (readonly unknown[])[] = []) {
+export function resetEventDedup(): void {
+  seenEvents.clear();
+}
+
+export function shouldProcessEvent(eventId?: string): boolean {
+  if (!eventId) return true;
+  if (seenEvents.has(eventId)) return false;
+
+  if (typeof window !== "undefined") {
+    try {
+      const storageKey = `hf_evt:${eventId}`;
+      if (window.sessionStorage.getItem(storageKey)) {
+        seenEvents.add(eventId);
+        return false;
+      }
+      window.sessionStorage.setItem(storageKey, "1");
+    } catch {
+      // sessionStorage may be unavailable in restricted contexts
+    }
+  }
+
+  seenEvents.add(eventId);
+  if (seenEvents.size > MAX_SEEN_EVENTS) {
+    const oldest = seenEvents.values().next().value;
+    if (oldest) seenEvents.delete(oldest);
+  }
+  return true;
+}
+
+export function useRealtime(
+  rooms: string[],
+  queryKeys: readonly (readonly unknown[])[] = []
+) {
   const { token } = useAuth();
   const queryClient = useQueryClient();
 
@@ -41,6 +74,7 @@ export function useRealtime(rooms: string[], queryKeys: readonly (readonly unkno
     const sock = connectSocket(token);
     if (!sock) return;
 
+    let hasConnectedOnce = sock.connected;
     activeRooms.forEach((room) => joinRoom(room));
 
     const invalidateAll = () => {
@@ -50,29 +84,25 @@ export function useRealtime(rooms: string[], queryKeys: readonly (readonly unkno
     };
 
     const handleEvent = (event: SocketEvent) => {
-      if (event?.event_id) {
-        if (seenEvents.has(event.event_id)) return;
-        seenEvents.add(event.event_id);
-        if (typeof window !== "undefined") {
-          const storageKey = `hf_evt:${event.event_id}`;
-          if (sessionStorage.getItem(storageKey)) return;
-          sessionStorage.setItem(storageKey, "1");
-        }
-      }
+      if (!shouldProcessEvent(event?.event_id)) return;
       invalidateAll();
     };
 
-    const handleReconnect = () => {
-      invalidateAll();
+    const handleConnect = () => {
+      if (hasConnectedOnce) {
+        invalidateAll();
+      } else {
+        hasConnectedOnce = true;
+      }
     };
 
     REALTIME_EVENT_TYPES.forEach((et) => onEvent(et, handleEvent));
-    sock.on("connect", handleReconnect);
+    sock.on("connect", handleConnect);
 
     return () => {
       activeRooms.forEach((room) => leaveRoom(room));
       REALTIME_EVENT_TYPES.forEach((et) => offEvent(et, handleEvent));
-      sock.off("connect", handleReconnect);
+      sock.off("connect", handleConnect);
     };
   }, [token, roomsKey, queryClient]);
 }

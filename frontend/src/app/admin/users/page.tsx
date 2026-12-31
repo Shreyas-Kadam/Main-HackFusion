@@ -7,7 +7,6 @@ import {
   EmptyState,
   ErrorBanner,
   PageLoadingSkeleton,
-  StubNotice,
 } from "@/components/shared";
 
 export default function UsersPage() {
@@ -31,8 +30,7 @@ export default function UsersPage() {
     );
   }
 
-  const data = usersQuery.data?.data;
-  const users = data?.items || [];
+  const users = usersQuery.data?.data?.items || [];
 
   return (
     <div className="space-y-6">
@@ -41,21 +39,14 @@ export default function UsersPage() {
           {t("users")}
         </h1>
         <p className="text-sm text-muted-foreground">
-          Server-controlled user directory (admin-scoped).
+          Server-controlled user directory from <code className="rounded bg-muted px-1">/api/v1/admin/users</code>.
         </p>
       </div>
 
-      {data?.message && (
-        <StubNotice
-          title="Users Endpoint (Backend Stub)"
-          message={`${data.message} — /api/v1/admin/users currently returns an empty stub list.`}
-        />
-      )}
-
       {users.length === 0 ? (
         <EmptyState
-          title="No user records returned"
-          description="User listing will populate once /api/v1/admin/users queries the profiles table."
+          title="No user records found"
+          description="Registered profiles will appear here."
         />
       ) : (
         <div className="card overflow-hidden">
@@ -63,19 +54,25 @@ export default function UsersPage() {
             <table className="w-full border-collapse text-left text-sm">
               <thead className="border-b border-border bg-muted/60 text-xs font-semibold uppercase text-muted-foreground">
                 <tr>
-                  <th scope="col" className="px-4 py-3">ID</th>
+                  <th scope="col" className="px-4 py-3">Name</th>
                   <th scope="col" className="px-4 py-3">{t("email")}</th>
                   <th scope="col" className="px-4 py-3">{t("role")}</th>
                   <th scope="col" className="px-4 py-3">Verified</th>
+                  <th scope="col" className="px-4 py-3">Created</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-border">
                 {users.map((u) => (
-                  <tr key={u.id}>
-                    <td className="px-4 py-3 font-mono text-xs">{u.id}</td>
+                  <tr key={u.id} className="hover:bg-muted/40">
+                    <td className="px-4 py-3 font-medium text-foreground">
+                      {u.display_name || "Unnamed"}
+                    </td>
                     <td className="px-4 py-3">{u.email}</td>
-                    <td className="px-4 py-3 uppercase text-xs font-semibold">{u.role}</td>
+                    <td className="px-4 py-3 text-xs font-semibold uppercase">{u.role}</td>
                     <td className="px-4 py-3">{u.email_verified_at ? "Yes" : "No"}</td>
+                    <td className="px-4 py-3 text-xs text-muted-foreground">
+                      {u.created_at ? new Date(u.created_at).toLocaleString() : "Not set"}
+                    </td>
                   </tr>
                 ))}
               </tbody>

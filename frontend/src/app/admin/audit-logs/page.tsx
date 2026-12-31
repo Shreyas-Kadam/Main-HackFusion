@@ -1,19 +1,24 @@
 "use client";
 
+import { useMemo } from "react";
 import { useAuth } from "@/components/auth-provider";
-import { useAdminAuditLogs } from "@/hooks";
+import { useInfiniteAuditLogs } from "@/hooks";
 import { useLang } from "@/lib/i18n";
 import {
   EmptyState,
   ErrorBanner,
   PageLoadingSkeleton,
-  StubNotice,
 } from "@/components/shared";
+import { Button } from "@/components/ui/button";
 
 export default function AuditLogsPage() {
   const { token } = useAuth();
   const { t } = useLang();
-  const auditQuery = useAdminAuditLogs(token);
+  const auditQuery = useInfiniteAuditLogs(token, 20);
+
+  const logs = useMemo(() => {
+    return auditQuery.data?.pages.flatMap((p) => p.data.items || []) || [];
+  }, [auditQuery.data]);
 
   if (auditQuery.isLoading) {
     return <PageLoadingSkeleton rows={3} />;
@@ -31,9 +36,6 @@ export default function AuditLogsPage() {
     );
   }
 
-  const data = auditQuery.data?.data;
-  const logs = data?.items || [];
-
   return (
     <div className="space-y-6">
       <div>
@@ -41,21 +43,14 @@ export default function AuditLogsPage() {
           {t("audit.logs")}
         </h1>
         <p className="text-sm text-muted-foreground">
-          Append-only system & AI execution audit trail.
+          Append-only system and automated execution audit trail.
         </p>
       </div>
 
-      {data?.message && (
-        <StubNotice
-          title="Audit Logs Endpoint (Backend Stub)"
-          message={`${data.message} — /api/v1/admin/audit-logs currently returns an empty stub list.`}
-        />
-      )}
-
       {logs.length === 0 ? (
         <EmptyState
-          title="No audit records returned"
-          description="Audit rows will display here once /api/v1/admin/audit-logs queries the audit_logs table."
+          title="No audit records found"
+          description="Audit rows recorded by backend actions will display here."
         />
       ) : (
         <div className="card overflow-hidden">
@@ -63,30 +58,64 @@ export default function AuditLogsPage() {
             <table className="w-full border-collapse text-left text-sm">
               <thead className="border-b border-border bg-muted/60 text-xs font-semibold uppercase text-muted-foreground">
                 <tr>
+                  <th scope="col" className="px-4 py-3">Time</th>
                   <th scope="col" className="px-4 py-3">Actor</th>
                   <th scope="col" className="px-4 py-3">Action</th>
                   <th scope="col" className="px-4 py-3">Entity</th>
-                  <th scope="col" className="px-4 py-3">Entity ID</th>
                   <th scope="col" className="px-4 py-3">Reason</th>
                   <th scope="col" className="px-4 py-3 text-right">Outcome</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-border">
                 {logs.map((log) => (
-                  <tr key={log.id}>
-                    <td className="px-4 py-3">{log.actor_type || "SYSTEM"}</td>
-                    <td className="px-4 py-3">{log.action || "—"}</td>
-                    <td className="px-4 py-3">{log.entity_type || "—"}</td>
-                    <td className="px-4 py-3 font-mono text-xs">{log.entity_id || "—"}</td>
-                    <td className="px-4 py-3 text-muted-foreground">{log.reason || "—"}</td>
-                    <td className="px-4 py-3 text-right">
-                      {log.success !== false ? "Success" : "Denied"}
+                  <tr key={log.id} className="hover:bg-muted/40">
+                    <td className="px-4 py-3 text-xs text-muted-foreground">
+                      {log.created_at
+                        ? new Date(log.created_at).toLocaleString()
+                        : "Not set"}
+                    </td>
+                    <td className="px-4 py-3">
+                      <div className="text-xs font-semibold text-foreground">
+                        {log.actor_type || "SYSTEM"}
+                      </div>
+                      {log.actor_id && (
+                        <div className="font-mono text-[11px] text-muted-foreground">
+                          {log.actor_id}
+                        </div>
+                      )}
+                    </td>
+                    <td className="px-4 py-3 font-medium">{log.action || "Not set"}</td>
+                    <td className="px-4 py-3">
+                      <div>{log.entity_type || "Not set"}</div>
+                      {log.entity_id && (
+                        <div className="font-mono text-[11px] text-muted-foreground">
+                          {log.entity_id}
+                        </div>
+                      )}
+                    </td>
+                    <td className="px-4 py-3 text-muted-foreground">
+                      {log.reason || "None"}
+                    </td>
+                    <td className="px-4 py-3 text-right text-xs font-semibold uppercase">
+                      {log.outcome || (log.success === false ? "denied" : "ok")}
                     </td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
+        </div>
+      )}
+
+      {auditQuery.hasNextPage && (
+        <div className="flex justify-center">
+          <Button
+            variant="outline"
+            onClick={() => auditQuery.fetchNextPage()}
+            disabled={auditQuery.isFetchingNextPage}
+          >
+            {auditQuery.isFetchingNextPage ? t("loading") : t("load.more")}
+          </Button>
         </div>
       )}
     </div>

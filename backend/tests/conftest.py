@@ -6,11 +6,12 @@ import asyncio
 import os
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import event, text
 
 from app.api.deps import _get_jwk_client, get_db
 from app.config.settings import get_settings
 from app.main import app as socket_app
+from app.models.user import Profile
 from tests.in_memory_db import InMemorySessionFactory, InMemoryStore
 
 _DYNAMIC_TABLES = (
@@ -53,6 +54,20 @@ async def _reset_postgres_dynamic_tables(session_factory) -> None:
     async with session_factory() as session:
         await session.execute(text(f"TRUNCATE TABLE {table_list} RESTART IDENTITY CASCADE"))
         await session.commit()
+
+
+@event.listens_for(Profile, "before_insert")
+def _ensure_auth_user(_mapper, connection, profile) -> None:
+    """Create the parent auth.users row that Supabase would own (test Postgres only)."""
+    if connection.dialect.name != "postgresql" or not os.environ.get("TEST_DATABASE_URL"):
+        return
+    connection.execute(
+        text(
+            "INSERT INTO auth.users (id, email) VALUES (:id, :email) "
+            "ON CONFLICT (id) DO NOTHING"
+        ),
+        {"id": profile.id, "email": profile.email},
+    )
 
 
 @pytest.fixture(autouse=True)

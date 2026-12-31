@@ -27,12 +27,19 @@ async def get_citizen_profile(session: AsyncSession, profile_id: UUID) -> Citize
     )
     citizen = result.scalar_one_or_none()
     if citizen is None:
-        # Dev mode: return a stub citizen profile for known dev profile IDs
+        from app.config.settings import get_settings
+
+        settings = get_settings()
+        # Dev mode only: return a stub citizen profile for the seeded dev citizen
         # when the DB row could not be persisted (auth.users FK constraint).
         dev_citizen_ids = {
             "00000000-0000-0000-0000-000000000001",
         }
-        if str(profile_id) in dev_citizen_ids:
+        if (
+            settings.app_env == "development"
+            and settings.demo_mode
+            and str(profile_id) in dev_citizen_ids
+        ):
             from datetime import datetime
 
             return CitizenProfile(
@@ -75,15 +82,17 @@ async def create_citizen_profile(
 ) -> CitizenProfile:
     from app.models.user import Profile
 
-    profile = Profile(
-        id=profile_id,
-        email=email,
-        display_name=display_name,
-        role="citizen",
-        email_verified_at=None,
-    )
-    session.add(profile)
-    await session.flush()
+    profile = await get_profile_by_id(session, profile_id)
+    if profile is None:
+        profile = Profile(
+            id=profile_id,
+            email=email,
+            display_name=display_name,
+            role="citizen",
+            email_verified_at=None,
+        )
+        session.add(profile)
+        await session.flush()
 
     citizen = CitizenProfile(
         id=profile_id,

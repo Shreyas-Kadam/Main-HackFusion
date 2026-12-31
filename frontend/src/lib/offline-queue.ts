@@ -64,7 +64,21 @@ export async function flushQueuedGrievances(
   for (const item of items) {
     try {
       const res = await apiCreateGrievance(token, item.payload);
-      if (res.success && res.data?.tracking_no) {
+      if (!res.success) {
+        failed += 1;
+        try {
+          const db = await getDb();
+          await db.put(STORE_NAME, {
+            ...item,
+            attempts: item.attempts + 1,
+            last_error: res.error?.message || "Submission rejected by server",
+          });
+        } catch {
+          // ignore IndexedDB update failure
+        }
+        continue;
+      }
+      if (res.data?.tracking_no) {
         trackingNumbers.push(res.data.tracking_no);
       }
       await removeQueuedGrievance(item.idempotency_key);

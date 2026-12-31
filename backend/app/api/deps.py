@@ -205,11 +205,26 @@ def decode_supabase_jwt(token: str) -> dict:
     settings = get_settings()
     jwk_client = _get_jwk_client(settings.supabase_jwks_url)
     signing_key = jwk_client.get_signing_key_from_jwt(token)
-    return jwt.decode(
-        token,
-        signing_key.key,
-        algorithms=["RS256", "ES256"],
-        audience="authenticated",
+    decode_kwargs: dict = {
+        "algorithms": ["RS256", "ES256"],
+        "audience": "authenticated",
+    }
+    if settings.supabase_url:
+        decode_kwargs["issuer"] = f"{settings.supabase_url.rstrip('/')}/auth/v1"
+    return jwt.decode(token, signing_key.key, **decode_kwargs)
+
+
+def _is_trusted_email_verified(payload: dict) -> bool:
+    """Return True only when server-controlled JWT claims confirm the email.
+
+    Never trust `user_metadata` (`raw_user_meta_data`) because users can edit it.
+    """
+    app_meta = payload.get("app_metadata")
+    app_verified = app_meta.get("email_verified") if isinstance(app_meta, dict) else None
+    return bool(
+        payload.get("email_confirmed_at")
+        or payload.get("email_verified") is True
+        or app_verified is True
     )
 
 
@@ -259,6 +274,11 @@ async def get_current_profile(
 
     try:
         payload = decode_supabase_jwt(token)
+        if payload.get("is_anonymous") is True:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="anonymous_users_not_allowed",
+            )
         user_id = payload.get("sub")
         if not user_id:
             raise HTTPException(
@@ -279,6 +299,7 @@ async def get_current_profile(
             detail="invalid_token",
         )
 
+    email_verified = _is_trusted_email_verified(payload)
     profile = await get_profile_by_id(db, profile_uuid)
     if not profile:
         from app.services.auth import ensure_profile_from_google
@@ -289,12 +310,10 @@ async def get_current_profile(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="profile_not_found",
             )
-        user_meta = payload.get("user_metadata") or {}
+        user_meta = payload.get("user_metadata")
+        user_meta = user_meta if isinstance(user_meta, dict) else {}
         display_name = (
             user_meta.get("full_name") or user_meta.get("name") or email.split("@")[0]
-        )
-        email_verified = bool(
-            user_meta.get("email_verified") or payload.get("email_confirmed_at")
         )
         profile = await ensure_profile_from_google(
             db,
@@ -303,8 +322,10 @@ async def get_current_profile(
             display_name=display_name,
             email_verified=email_verified,
         )
-        if email_verified and profile.email_verified_at is None:
-            profile.email_verified_at = datetime.now(UTC)
+        await db.commit()
+    elif email_verified and profile.email_verified_at is None:
+        profile.email_verified_at = datetime.now(UTC)
+        db.add(profile)
         await db.commit()
     return profile
 

@@ -10,6 +10,8 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from app.config.settings import get_settings
 from app.database.session import get_db_session
 from app.models import AppClock
@@ -33,16 +35,23 @@ def now() -> datetime:
     return datetime.now(UTC)
 
 
-async def async_now() -> datetime:
+async def async_now(*, session: AsyncSession | None = None) -> datetime:
     """Async variant that reads the demo clock override from the database."""
     settings = get_settings()
     if not settings.demo_clock:
         return datetime.now(UTC)
 
-    async for session in get_db_session():
-        from sqlalchemy import select
+    from sqlalchemy import select
 
+    if session is not None:
         result = await session.execute(select(AppClock).where(AppClock.id == 1))
+        row = result.scalar_one_or_none()
+        if row is not None and row.fixed_now is not None:
+            return row.fixed_now
+        return datetime.now(UTC)
+
+    async for db_session in get_db_session():
+        result = await db_session.execute(select(AppClock).where(AppClock.id == 1))
         row = result.scalar_one_or_none()
         if row is not None and row.fixed_now is not None:
             return row.fixed_now

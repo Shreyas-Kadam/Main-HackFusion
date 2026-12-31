@@ -26,6 +26,8 @@ class GrievanceGraphState(TypedDict, total=False):
     llm_calls_used: int
     identity_hiding: bool
     policy_route: str
+    department_id: str | None
+    sensitivity_signal: bool
     embedding_ref: str | None
     retrieved_cases: list[dict]
     duplicate_candidates: list[dict]

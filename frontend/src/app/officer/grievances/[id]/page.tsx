@@ -9,17 +9,23 @@ import {
   useAssignGrievance,
   useCategories,
   useCreateTask,
+  useCreateWorkOrder,
   useDepartments,
   useEscalateGrievance,
   useEscalations,
   useEvidenceVerdict,
   useGrievanceDetail,
   useGrievanceTimeline,
+  useIncidents,
+  useLinkIncident,
+  useOfficers,
   useSubmitEvidence,
   useTasks,
   useTransferTask,
+  useUnlinkIncident,
   useUpdateGrievanceStatus,
   useUpdateTaskStatus,
+  useWorkOrderCallback,
 } from "@/hooks";
 import { useRealtime } from "@/hooks/realtime";
 import { useLang } from "@/lib/i18n";
@@ -47,6 +53,21 @@ const VALID_STATUSES: Record<string, GrievanceStatus[]> = {
   REOPENED: ["IN_REVIEW", "ASSIGNED", "IN_PROGRESS"],
 };
 
+const WORK_ORDER_CALLBACK_STATUSES = [
+  "SENT",
+  "IN_PROGRESS",
+  "COMPLETED",
+  "FAILED",
+  "CANCELLED",
+] as const;
+
+interface SessionWorkOrder {
+  id: string;
+  departmentId: string;
+  status: string;
+  mockWebhookStatus?: string;
+}
+
 export default function OfficerGrievanceDetailPage({
   params,
 }: {
@@ -60,6 +81,8 @@ export default function OfficerGrievanceDetailPage({
   const timelineQuery = useGrievanceTimeline(token, grievanceId);
   const categoriesQuery = useCategories(token);
   const departmentsQuery = useDepartments(token);
+  const officersQuery = useOfficers(token);
+  const incidentsQuery = useIncidents(token);
   const tasksQuery = useTasks(token, grievanceId);
   const escalationsQuery = useEscalations(token, grievanceId);
   const evidenceQuery = useEvidenceVerdict(token, grievanceId);
@@ -71,16 +94,33 @@ export default function OfficerGrievanceDetailPage({
   const transferTaskMutation = useTransferTask(token, grievanceId);
   const escalateMutation = useEscalateGrievance(token, grievanceId);
   const submitEvidenceMutation = useSubmitEvidence(token, grievanceId);
+  const createWorkOrderMutation = useCreateWorkOrder(token, grievanceId);
+  const workOrderCallbackMutation = useWorkOrderCallback(token, grievanceId);
+  const linkIncidentMutation = useLinkIncident(token);
+  const unlinkIncidentMutation = useUnlinkIncident(token);
 
   const [newStatus, setNewStatus] = useState<string>("");
   const [statusNote, setStatusNote] = useState("");
   const [departmentId, setDepartmentId] = useState("");
   const [officerId, setOfficerId] = useState("");
   const [assignReason, setAssignReason] = useState("");
+
+  const [woDeptId, setWoDeptId] = useState("");
+  const [woInstructions, setWoInstructions] = useState("");
+  const [woCallbackId, setWoCallbackId] = useState("");
+  const [woCallbackStatus, setWoCallbackStatus] = useState<string>("COMPLETED");
+  const [woCallbackRef, setWoCallbackRef] = useState("");
+  const [woCallbackNotes, setWoCallbackNotes] = useState("");
+  const [sessionWorkOrders, setSessionWorkOrders] = useState<SessionWorkOrder[]>([]);
+
   const [taskDeptId, setTaskDeptId] = useState("");
   const [transferDepts, setTransferDepts] = useState<Record<string, string>>({});
+  const [transferProgress, setTransferProgress] = useState<Record<string, boolean>>({});
+  const [loopLockedTasks, setLoopLockedTasks] = useState<Record<string, string>>({});
+
   const [photoBeforeUrl, setPhotoBeforeUrl] = useState("");
   const [photoAfterUrl, setPhotoAfterUrl] = useState("");
+  const [selectedIncidentId, setSelectedIncidentId] = useState("");
   const [escalateReason, setEscalateReason] = useState("");
   const [confirmEscalateOpen, setConfirmEscalateOpen] = useState(false);
 
@@ -99,6 +139,14 @@ export default function OfficerGrievanceDetailPage({
     () => departmentsQuery.data?.data?.items || [],
     [departmentsQuery.data]
   );
+  const officers = useMemo(
+    () => officersQuery.data?.data?.items || [],
+    [officersQuery.data]
+  );
+  const incidents = useMemo(
+    () => incidentsQuery.data?.data?.items || [],
+    [incidentsQuery.data]
+  );
   const deptMap = useMemo(
     () => new Map(departments.map((d) => [d.id, d.name])),
     [departments]
@@ -109,6 +157,11 @@ export default function OfficerGrievanceDetailPage({
     return items.find((c) => c.id === catId)?.name || catId || "Uncategorized";
   }, [categoriesQuery.data, detailQuery.data]);
 
+  const filteredOfficers = useMemo(() => {
+    if (!departmentId) return officers;
+    return officers.filter((o) => !o.department_id || o.department_id === departmentId);
+  }, [officers, departmentId]);
+
   if (detailQuery.isLoading || timelineQuery.isLoading) {
     return <PageLoadingSkeleton rows={4} />;
   }
@@ -116,8 +169,11 @@ export default function OfficerGrievanceDetailPage({
   if (detailQuery.isError) {
     return (
       <div className="space-y-4">
-        <Link href="/officer/queue" className="text-sm font-medium text-primary hover:underline">
-          ← {t("back")}
+        <Link
+          href="/officer/queue"
+          className="text-sm font-medium text-primary hover:underline"
+        >
+          Back to {t("queue")}
         </Link>
         <ErrorBanner
           message={detailQuery.error.message}
@@ -129,7 +185,9 @@ export default function OfficerGrievanceDetailPage({
 
   const grievance = detailQuery.data?.data;
   if (!grievance) {
-    return <div className="card p-6 text-sm text-muted-foreground">{t("not.found")}</div>;
+    return (
+      <div className="card p-6 text-sm text-muted-foreground">{t("not.found")}</div>
+    );
   }
 
   const timeline = timelineQuery.data?.data?.timeline || [];
@@ -163,17 +221,73 @@ export default function OfficerGrievanceDetailPage({
 
   const handleAssignSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!departmentId) return;
+    const targetDept = departmentId || grievance.current_department_id || "";
+    if (!targetDept) return;
     try {
       await assignMutation.mutateAsync({
-        departmentId,
-        officerId: officerId.trim() || undefined,
+        departmentId: targetDept,
+        officerId: officerId || undefined,
         reason: assignReason.trim() || "Officer assignment",
       });
       setDepartmentId("");
       setOfficerId("");
       setAssignReason("");
       toaster.success("Grievance assigned");
+    } catch (err) {
+      toaster.error(err instanceof Error ? err.message : t("error"));
+    }
+  };
+
+  const handleCreateWorkOrder = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const targetDept = woDeptId || grievance.current_department_id || "";
+    if (!targetDept) return;
+    try {
+      const res = await createWorkOrderMutation.mutateAsync({
+        department_id: targetDept,
+        instructions: woInstructions.trim() || undefined,
+        idempotency_key: `wo-${grievanceId}-${Date.now()}`,
+      });
+      const woId = res.data?.work_order_id;
+      if (woId) {
+        setSessionWorkOrders((prev) => [
+          { id: woId, departmentId: res.data.department_id, status: res.data.status },
+          ...prev,
+        ]);
+        setWoCallbackId(woId);
+      }
+      setWoInstructions("");
+      toaster.success("Work order created");
+    } catch (err) {
+      toaster.error(err instanceof Error ? err.message : t("error"));
+    }
+  };
+
+  const handleWorkOrderCallback = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const targetId = woCallbackId.trim();
+    if (!targetId) return;
+    try {
+      const res = await workOrderCallbackMutation.mutateAsync({
+        workOrderId: targetId,
+        status: woCallbackStatus,
+        external_reference: woCallbackRef.trim() || undefined,
+        notes: woCallbackNotes.trim() || undefined,
+      });
+      setSessionWorkOrders((prev) =>
+        prev.map((wo) =>
+          wo.id === targetId
+            ? {
+                ...wo,
+                status: res.data?.status || woCallbackStatus,
+                mockWebhookStatus: res.data?.mock_webhook_status,
+              }
+            : wo
+        )
+      );
+      setWoCallbackRef("");
+      setWoCallbackNotes("");
+      toaster.success(`Work order updated to ${res.data?.status || woCallbackStatus}`);
     } catch (err) {
       toaster.error(err instanceof Error ? err.message : t("error"));
     }
@@ -207,10 +321,19 @@ export default function OfficerGrievanceDetailPage({
       const res = await transferTaskMutation.mutateAsync({
         taskId,
         to_department_id: targetDept,
+        progress_since_last_transfer: Boolean(transferProgress[taskId]),
       });
       if (res.data?.locked) {
-        toaster.warning(res.data.reason || "Transfer loop detected — task locked");
+        const cleanReason = (res.data.reason || "Transfer loop detected. Task held for senior officer.")
+          .replace(/\u2192/g, " to ");
+        setLoopLockedTasks((prev) => ({ ...prev, [taskId]: cleanReason }));
+        toaster.warning(cleanReason);
       } else {
+        setLoopLockedTasks((prev) => {
+          const next = { ...prev };
+          delete next[taskId];
+          return next;
+        });
         toaster.success("Task transferred");
       }
     } catch (err) {
@@ -234,6 +357,33 @@ export default function OfficerGrievanceDetailPage({
     }
   };
 
+  const handleLinkIncident = async () => {
+    if (!selectedIncidentId) return;
+    try {
+      await linkIncidentMutation.mutateAsync({
+        incidentId: selectedIncidentId,
+        grievanceId: grievance.id,
+      });
+      setSelectedIncidentId("");
+      toaster.success("Grievance linked to incident");
+    } catch (err) {
+      toaster.error(err instanceof Error ? err.message : t("error"));
+    }
+  };
+
+  const handleUnlinkIncident = async () => {
+    if (!grievance.incident_id) return;
+    try {
+      await unlinkIncidentMutation.mutateAsync({
+        incidentId: grievance.incident_id,
+        grievanceId: grievance.id,
+      });
+      toaster.success("Grievance unlinked from incident");
+    } catch (err) {
+      toaster.error(err instanceof Error ? err.message : t("error"));
+    }
+  };
+
   const handleEscalate = async () => {
     setConfirmEscalateOpen(false);
     try {
@@ -250,8 +400,11 @@ export default function OfficerGrievanceDetailPage({
   return (
     <div className="space-y-6">
       <nav aria-label="Breadcrumb">
-        <Link href="/officer/queue" className="text-sm font-medium text-primary hover:underline">
-          ← {t("back")} to {t("queue")}
+        <Link
+          href="/officer/queue"
+          className="text-sm font-medium text-primary hover:underline"
+        >
+          Back to {t("queue")}
         </Link>
       </nav>
 
@@ -261,8 +414,10 @@ export default function OfficerGrievanceDetailPage({
             {grievance.tracking_no}
           </h1>
           <p className="text-sm text-muted-foreground">
-            Workflow state: <span className="font-medium text-foreground">{grievance.workflow_state}</span>
-            {" · "}Escalation level: <span className="font-medium text-foreground">{grievance.escalation_level}</span>
+            Workflow state:{" "}
+            <span className="font-medium text-foreground">{grievance.workflow_state}</span>
+            {" | "}Escalation level:{" "}
+            <span className="font-medium text-foreground">{grievance.escalation_level}</span>
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -273,7 +428,7 @@ export default function OfficerGrievanceDetailPage({
       </div>
 
       {grievance.sensitive && (
-        <div className="flex items-start gap-2.5 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-900">
+        <div className="flex items-start gap-2.5 rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-900">
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-red-700" aria-hidden="true" />
           <span>
             Sensitive grievance: auto-closure is disabled and PII must remain masked across traces and public views.
@@ -283,11 +438,15 @@ export default function OfficerGrievanceDetailPage({
 
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <div className="card p-4">
-          <p className="text-xs font-semibold uppercase text-muted-foreground">{t("category")}</p>
+          <p className="text-xs font-semibold uppercase text-muted-foreground">
+            {t("category")}
+          </p>
           <p className="mt-1 text-sm font-medium text-foreground">{categoryName}</p>
         </div>
         <div className="card p-4">
-          <p className="text-xs font-semibold uppercase text-muted-foreground">{t("department")}</p>
+          <p className="text-xs font-semibold uppercase text-muted-foreground">
+            {t("department")}
+          </p>
           <p className="mt-1 text-sm font-medium text-foreground">
             {(grievance.current_department_id && deptMap.get(grievance.current_department_id)) ||
               grievance.current_department_id ||
@@ -295,13 +454,17 @@ export default function OfficerGrievanceDetailPage({
           </p>
         </div>
         <div className="card p-4">
-          <p className="text-xs font-semibold uppercase text-muted-foreground">Sentiment (AI)</p>
+          <p className="text-xs font-semibold uppercase text-muted-foreground">
+            Sentiment (Advisory)
+          </p>
           <p className="mt-1 text-sm font-medium text-foreground">
             {grievance.sentiment || "Not analyzed"}
           </p>
         </div>
         <div className="card p-4">
-          <p className="text-xs font-semibold uppercase text-muted-foreground">{t("sla")} Due</p>
+          <p className="text-xs font-semibold uppercase text-muted-foreground">
+            {t("sla")} Due
+          </p>
           <p className="mt-1 text-sm font-medium text-foreground">
             {grievance.sla_due_at
               ? new Date(grievance.sla_due_at).toLocaleString()
@@ -311,16 +474,16 @@ export default function OfficerGrievanceDetailPage({
       </div>
 
       <div className="card p-6">
-        <h2 className="text-base font-semibold text-foreground mb-2">Complaint Text</h2>
+        <h2 className="mb-2 text-base font-semibold text-foreground">Complaint Text</h2>
         <p className="whitespace-pre-line text-sm text-foreground">
-          {grievance.original_text || grievance.normalized_text_en || "—"}
+          {grievance.original_text || grievance.normalized_text_en || "Not provided"}
         </p>
       </div>
 
       {grievance.ai_summary && <AiSuggestionBanner text={grievance.ai_summary} />}
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-        <form onSubmit={handleStatusSubmit} className="card p-6 space-y-4">
+        <form onSubmit={handleStatusSubmit} className="card space-y-4 p-6">
           <h2 className="text-base font-semibold text-foreground">Update {t("status")}</h2>
           {allowed.length > 0 ? (
             <>
@@ -363,32 +526,49 @@ export default function OfficerGrievanceDetailPage({
           )}
         </form>
 
-        <form onSubmit={handleAssignSubmit} className="card p-6 space-y-4">
+        <form onSubmit={handleAssignSubmit} className="card space-y-4 p-6">
           <h2 className="text-base font-semibold text-foreground">{t("assign")}</h2>
           <div>
             <Label htmlFor="officer-assign-dept">{t("department")}</Label>
             <select
               id="officer-assign-dept"
               value={departmentId}
-              onChange={(e) => setDepartmentId(e.target.value)}
+              onChange={(e) => {
+                setDepartmentId(e.target.value);
+                setOfficerId("");
+              }}
               className="select"
             >
-              <option value="">Select department...</option>
+              <option value="">
+                {grievance.current_department_id
+                  ? `Keep current (${deptMap.get(grievance.current_department_id) || "current"})`
+                  : "Select department..."}
+              </option>
               {departments.map((d) => (
                 <option key={d.id} value={d.id}>
-                  {d.code} — {d.name}
+                  {d.code}: {d.name}
                 </option>
               ))}
             </select>
           </div>
           <div>
-            <Label htmlFor="officer-assign-id">Officer Profile UUID (optional)</Label>
-            <Input
+            <Label htmlFor="officer-assign-id">Department Officer (optional)</Label>
+            <select
               id="officer-assign-id"
               value={officerId}
               onChange={(e) => setOfficerId(e.target.value)}
-              placeholder="UUID (leave blank for department queue)"
-            />
+              className="select"
+            >
+              <option value="">Unassigned (department queue)</option>
+              {filteredOfficers.map((o) => {
+                const oid = o.officer_id || o.id;
+                return (
+                  <option key={oid} value={oid}>
+                    {o.display_name || o.email || oid} ({o.officer_level || "duty"})
+                  </option>
+                );
+              })}
+            </select>
           </div>
           <div>
             <Label htmlFor="officer-assign-reason">{t("reason")}</Label>
@@ -401,7 +581,10 @@ export default function OfficerGrievanceDetailPage({
           </div>
           <Button
             type="submit"
-            disabled={assignMutation.isPending || !departmentId}
+            disabled={
+              assignMutation.isPending ||
+              (!departmentId && !grievance.current_department_id)
+            }
           >
             {assignMutation.isPending ? t("loading") : t("assign")}
           </Button>
@@ -409,7 +592,128 @@ export default function OfficerGrievanceDetailPage({
       </div>
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-        <div className="card p-6 space-y-4">
+        <div className="card space-y-4 p-6">
+          <h2 className="text-base font-semibold text-foreground">{t("work.order")}s</h2>
+          <form onSubmit={handleCreateWorkOrder} className="space-y-3">
+            <div>
+              <Label htmlFor="wo-dept">{t("department")}</Label>
+              <select
+                id="wo-dept"
+                value={woDeptId}
+                onChange={(e) => setWoDeptId(e.target.value)}
+                className="select"
+              >
+                <option value="">
+                  {grievance.current_department_id
+                    ? `Current (${deptMap.get(grievance.current_department_id) || "dept"})`
+                    : "Select department..."}
+                </option>
+                {departments.map((d) => (
+                  <option key={d.id} value={d.id}>
+                    {d.code}: {d.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <Label htmlFor="wo-instructions">Instructions</Label>
+              <Input
+                id="wo-instructions"
+                value={woInstructions}
+                onChange={(e) => setWoInstructions(e.target.value)}
+                placeholder="Work order instructions..."
+              />
+            </div>
+            <Button
+              type="submit"
+              disabled={
+                createWorkOrderMutation.isPending ||
+                (!woDeptId && !grievance.current_department_id)
+              }
+            >
+              {createWorkOrderMutation.isPending ? t("loading") : "Create Work Order"}
+            </Button>
+          </form>
+
+          {sessionWorkOrders.length > 0 && (
+            <ul className="space-y-2 border-t border-border pt-3 text-xs">
+              {sessionWorkOrders.map((wo) => (
+                <li
+                  key={wo.id}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-muted/40 p-2"
+                >
+                  <button
+                    type="button"
+                    onClick={() => setWoCallbackId(wo.id)}
+                    className="font-mono text-primary hover:underline"
+                  >
+                    {wo.id}
+                  </button>
+                  <span className="font-semibold text-foreground">{wo.status}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+
+          <form onSubmit={handleWorkOrderCallback} className="space-y-3 border-t border-border pt-3">
+            <p className="text-xs font-semibold text-foreground">
+              Department Webhook Callback
+            </p>
+            <div>
+              <Label htmlFor="wo-cb-id">Work Order UUID</Label>
+              <Input
+                id="wo-cb-id"
+                value={woCallbackId}
+                onChange={(e) => setWoCallbackId(e.target.value)}
+                placeholder="Paste work order UUID..."
+              />
+            </div>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div>
+                <Label htmlFor="wo-cb-status">Callback Status</Label>
+                <select
+                  id="wo-cb-status"
+                  value={woCallbackStatus}
+                  onChange={(e) => setWoCallbackStatus(e.target.value)}
+                  className="select"
+                >
+                  {WORK_ORDER_CALLBACK_STATUSES.map((s) => (
+                    <option key={s} value={s}>
+                      {s}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <Label htmlFor="wo-cb-ref">External Ref (optional)</Label>
+                <Input
+                  id="wo-cb-ref"
+                  value={woCallbackRef}
+                  onChange={(e) => setWoCallbackRef(e.target.value)}
+                  placeholder="REF-123"
+                />
+              </div>
+            </div>
+            <div>
+              <Label htmlFor="wo-cb-notes">Notes (optional)</Label>
+              <Input
+                id="wo-cb-notes"
+                value={woCallbackNotes}
+                onChange={(e) => setWoCallbackNotes(e.target.value)}
+                placeholder="Department callback notes"
+              />
+            </div>
+            <Button
+              type="submit"
+              variant="outline"
+              disabled={workOrderCallbackMutation.isPending || !woCallbackId.trim()}
+            >
+              {workOrderCallbackMutation.isPending ? t("loading") : "Send Callback"}
+            </Button>
+          </form>
+        </div>
+
+        <div className="card space-y-4 p-6">
           <h2 className="text-base font-semibold text-foreground">
             Linked Tasks ({tasks.length})
           </h2>
@@ -417,63 +721,96 @@ export default function OfficerGrievanceDetailPage({
             <p className="text-sm text-muted-foreground">No linked tasks yet.</p>
           ) : (
             <div className="space-y-3">
-              {tasks.map((task) => (
-                <div key={task.task_id} className="rounded-lg border border-border p-3 space-y-2 text-sm">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-medium text-foreground">
-                      {deptMap.get(task.department_id) || task.department_id}
-                    </span>
-                    <span className="rounded bg-muted px-2 py-0.5 text-xs font-semibold">
-                      {task.status}
-                    </span>
-                  </div>
-                  <div className="flex flex-wrap gap-2">
-                    {(["READY", "IN_PROGRESS", "DONE"] as TaskItem["status"][]).map((st) => (
-                      <Button
-                        key={st}
-                        size="sm"
-                        variant="outline"
-                        disabled={updateTaskMutation.isPending || task.status === st}
-                        onClick={() => handleTaskStatus(task.task_id, st)}
-                      >
-                        {st}
-                      </Button>
-                    ))}
-                  </div>
-                  <div className="flex gap-2 pt-1">
-                    <select
-                      aria-label={`Transfer task ${task.task_id} to department`}
-                      value={transferDepts[task.task_id] || ""}
-                      onChange={(e) =>
-                        setTransferDepts((prev) => ({
-                          ...prev,
-                          [task.task_id]: e.target.value,
-                        }))
-                      }
-                      className="select h-9 text-xs"
-                    >
-                      <option value="">Transfer to department...</option>
-                      {departments.map((d) => (
-                        <option key={d.id} value={d.id}>
-                          {d.code} — {d.name}
-                        </option>
+              {tasks.map((task) => {
+                const lockedReason = loopLockedTasks[task.task_id];
+                return (
+                  <div
+                    key={task.task_id}
+                    className={`space-y-2 rounded-md border p-3 text-sm ${
+                      lockedReason ? "border-red-300 bg-red-50/40" : "border-border"
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-medium text-foreground">
+                        {deptMap.get(task.department_id) || task.department_id}
+                      </span>
+                      <div className="flex items-center gap-2">
+                        {lockedReason && (
+                          <span className="rounded border border-red-300 bg-red-50 px-2 py-0.5 text-xs font-semibold text-red-900">
+                            Loop Locked
+                          </span>
+                        )}
+                        <span className="rounded border border-border bg-muted px-2 py-0.5 text-xs font-semibold">
+                          {task.status}
+                        </span>
+                      </div>
+                    </div>
+                    {lockedReason && (
+                      <p className="text-xs text-red-800">{lockedReason}</p>
+                    )}
+                    <div className="flex flex-wrap gap-2">
+                      {(["READY", "IN_PROGRESS", "DONE"] as TaskItem["status"][]).map((st) => (
+                        <Button
+                          key={st}
+                          size="sm"
+                          variant="outline"
+                          disabled={updateTaskMutation.isPending || task.status === st}
+                          onClick={() => handleTaskStatus(task.task_id, st)}
+                        >
+                          {st}
+                        </Button>
                       ))}
-                    </select>
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      disabled={!transferDepts[task.task_id] || transferTaskMutation.isPending}
-                      onClick={() => handleTaskTransfer(task.task_id)}
-                    >
-                      Transfer
-                    </Button>
+                    </div>
+                    <div className="space-y-2 pt-1">
+                      <label className="flex items-center gap-2 text-xs text-muted-foreground">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(transferProgress[task.task_id])}
+                          onChange={(e) =>
+                            setTransferProgress((prev) => ({
+                              ...prev,
+                              [task.task_id]: e.target.checked,
+                            }))
+                          }
+                        />
+                        Progress recorded since last transfer
+                      </label>
+                      <div className="flex gap-2">
+                        <select
+                          aria-label={`Transfer task ${task.task_id} to department`}
+                          value={transferDepts[task.task_id] || ""}
+                          onChange={(e) =>
+                            setTransferDepts((prev) => ({
+                              ...prev,
+                              [task.task_id]: e.target.value,
+                            }))
+                          }
+                          className="select h-9 text-xs"
+                        >
+                          <option value="">Transfer to department...</option>
+                          {departments.map((d) => (
+                            <option key={d.id} value={d.id}>
+                              {d.code}: {d.name}
+                            </option>
+                          ))}
+                        </select>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={!transferDepts[task.task_id] || transferTaskMutation.isPending}
+                          onClick={() => handleTaskTransfer(task.task_id)}
+                        >
+                          Transfer
+                        </Button>
+                      </div>
+                    </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
 
-          <form onSubmit={handleCreateTask} className="flex gap-2 pt-2 border-t border-border">
+          <form onSubmit={handleCreateTask} className="flex gap-2 border-t border-border pt-3">
             <select
               aria-label="New task department"
               value={taskDeptId}
@@ -483,7 +820,7 @@ export default function OfficerGrievanceDetailPage({
               <option value="">Add linked task for department...</option>
               {departments.map((d) => (
                 <option key={d.id} value={d.id}>
-                  {d.code} — {d.name}
+                  {d.code}: {d.name}
                 </option>
               ))}
             </select>
@@ -492,13 +829,15 @@ export default function OfficerGrievanceDetailPage({
             </Button>
           </form>
         </div>
+      </div>
 
-        <div className="card p-6 space-y-4">
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+        <div className="card space-y-4 p-6">
           <h2 className="text-base font-semibold text-foreground">
             Repair {t("evidence")} & {t("verdict")}
           </h2>
           {evidence && (
-            <div className="rounded-lg border border-border bg-muted/40 p-3 text-sm space-y-1">
+            <div className="space-y-1 rounded-md border border-border bg-muted/40 p-3 text-sm">
               <p>
                 <strong>{t("verdict")}:</strong>{" "}
                 <span className="font-semibold text-primary">{evidence.verdict}</span>
@@ -535,6 +874,9 @@ export default function OfficerGrievanceDetailPage({
                 placeholder="https://..."
               />
             </div>
+            <p className="text-xs text-muted-foreground">
+              Note: URL strings alone are marked NEEDS_MORE_EVIDENCE until image bytes are verified server-side.
+            </p>
             <Button
               type="submit"
               disabled={
@@ -546,10 +888,63 @@ export default function OfficerGrievanceDetailPage({
             </Button>
           </form>
         </div>
+
+        <div className="card space-y-4 p-6">
+          <h2 className="text-base font-semibold text-foreground">
+            Incident Group Link
+          </h2>
+          {grievance.incident_id ? (
+            <div className="space-y-3 rounded-md border border-border bg-muted/40 p-3 text-sm">
+              <p className="text-muted-foreground">
+                Linked Incident:{" "}
+                <span className="font-mono font-semibold text-foreground">
+                  {grievance.incident_id}
+                </span>
+              </p>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={unlinkIncidentMutation.isPending}
+                onClick={handleUnlinkIncident}
+              >
+                {unlinkIncidentMutation.isPending ? t("loading") : "Unlink Incident"}
+              </Button>
+            </div>
+          ) : (
+            <p className="text-sm text-muted-foreground">
+              Not linked to any duplicate incident group.
+            </p>
+          )}
+          <div className="flex gap-2 border-t border-border pt-3">
+            <select
+              aria-label="Select incident group"
+              value={selectedIncidentId}
+              onChange={(e) => setSelectedIncidentId(e.target.value)}
+              className="select"
+            >
+              <option value="">Select incident to link...</option>
+              {incidents.map((inc) => {
+                const iid = inc.incident_id || inc.id;
+                return (
+                  <option key={iid} value={iid}>
+                    {inc.title || iid} ({inc.grievance_count ?? 0} linked)
+                  </option>
+                );
+              })}
+            </select>
+            <Button
+              type="button"
+              disabled={!selectedIncidentId || linkIncidentMutation.isPending}
+              onClick={handleLinkIncident}
+            >
+              Link
+            </Button>
+          </div>
+        </div>
       </div>
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-        <div className="card p-6 space-y-4">
+        <div className="card space-y-4 p-6">
           <h2 className="text-base font-semibold text-foreground">
             {t("escalation")} History ({escalations.length})
           </h2>
@@ -558,17 +953,17 @@ export default function OfficerGrievanceDetailPage({
           ) : (
             <ul className="space-y-2 text-sm">
               {escalations.map((esc) => (
-                <li key={esc.escalation_id} className="rounded-lg border border-border p-3">
+                <li key={esc.escalation_id} className="rounded-md border border-border p-3">
                   <div className="flex justify-between">
                     <span className="font-semibold">Level {esc.level}</span>
                     <span className="text-xs text-muted-foreground">{esc.triggered_by}</span>
                   </div>
-                  <p className="text-xs text-muted-foreground mt-1">{esc.reason}</p>
+                  <p className="mt-1 text-xs text-muted-foreground">{esc.reason}</p>
                 </li>
               ))}
             </ul>
           )}
-          <div className="flex gap-2 pt-2 border-t border-border">
+          <div className="flex gap-2 border-t border-border pt-3">
             <Input
               aria-label="Escalation reason"
               value={escalateReason}
@@ -586,7 +981,7 @@ export default function OfficerGrievanceDetailPage({
         </div>
 
         <div className="card p-6">
-          <h2 className="text-base font-semibold text-foreground mb-4">{t("timeline")}</h2>
+          <h2 className="mb-4 text-base font-semibold text-foreground">{t("timeline")}</h2>
           {timeline.length === 0 ? (
             <p className="text-sm text-muted-foreground">{t("no.data")}</p>
           ) : (
@@ -617,7 +1012,7 @@ export default function OfficerGrievanceDetailPage({
       <ConfirmDialog
         open={confirmEscalateOpen}
         title="Escalate Grievance?"
-        description="This moves the grievance up one level on the escalation ladder (duty → supervisor → senior)."
+        description="This moves the grievance up one level on the escalation ladder (duty to supervisor to senior)."
         confirmLabel={t("escalate")}
         destructive
         loading={escalateMutation.isPending}
