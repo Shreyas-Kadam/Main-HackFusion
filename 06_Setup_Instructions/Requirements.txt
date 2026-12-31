@@ -1,0 +1,41 @@
+# HackFusion Backend Requirements (mirrors backend/pyproject.toml, Python >= 3.12)
+alembic>=1.14.0
+asyncpg>=0.30.0
+email-validator>=2.4.0
+fastapi>=0.115.0
+google-genai>=1.0.0
+groq>=0.15.0
+httpx>=0.28.0
+imagehash>=4.3.1
+langchain-core>=0.3.0
+langfuse>=2.50.0
+langgraph>=0.2.60
+langgraph-checkpoint-postgres>=2.0.10
+numpy>=2.0.0
+openai>=1.60.0
+opencv-python-headless>=4.10.0
+pgvector>=0.3.6
+phonenumbers>=8.13.0
+pillow>=11.0.0
+psycopg[binary,pool]>=3.2.0
+pydantic>=2.10.0
+pydantic-settings>=2.7.0
+pyjwt[crypto]>=2.10.0
+python-dotenv>=1.0.1
+python-jose[cryptography]>=3.5.0
+python-multipart>=0.0.20
+python-socketio>=5.12.0
+sqlalchemy[asyncio]>=2.0.36
+supabase>=2.11.0
+uvicorn[standard]>=0.34.0
+
+# Backend Dev Dependencies
+pytest>=8.3.0
+pytest-asyncio>=0.25.0
+ruff>=0.9.0
+
+# Frontend Core Dependencies (managed via npm in frontend/package.json, Node >= 22)
+# next@^15.3.3, react@^19.1.0, typescript@^5.8.3, tailwindcss@^4.1.7
+# @tanstack/react-query@^5.76.1, @supabase/supabase-js@^2.49.4, @supabase/ssr@^0.6.1
+# react-hook-form@^7.56.4, zod@^3.25.28, recharts@^2.15.3, socket.io-client@^4.8.1, idb@^8.0.3
+# Dev: vitest@^3.1.4, @playwright/test@^1.52.0, eslint@^9.27.0
