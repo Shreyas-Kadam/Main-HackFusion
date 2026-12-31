@@ -15,6 +15,7 @@ from app.database.session import get_db_session
 from app.models import IdempotencyKey
 from app.schemas.grievance import GrievanceCreate
 from app.services.grievance import submit_grievance
+from tests.seed_helpers import seed_citizen
 
 
 async def test_submit_grievance_stores_json_serializable_idempotency_payload():
@@ -31,6 +32,8 @@ async def test_submit_grievance_stores_json_serializable_idempotency_payload():
     )
 
     async for session in get_db_session():
+        await seed_citizen(session, citizen_id)
+
         grievance = await submit_grievance(
             session,
             citizen_id=citizen_id,

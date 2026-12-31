@@ -11,6 +11,7 @@ from app.graph.runner import run_grievance_workflow
 from app.models.user import Department
 from app.schemas.grievance import GrievanceCreate
 from app.services.grievance import submit_grievance
+from tests.seed_helpers import seed_citizen
 
 
 async def test_workflow_preserves_department_id_and_auto_assigns():
@@ -18,6 +19,8 @@ async def test_workflow_preserves_department_id_and_auto_assigns():
     citizen_id = UUID("00000000-0000-0000-0000-000000000001")
 
     async for session in get_db_session():
+        await seed_citizen(session, citizen_id)
+
         dept_res = await session.execute(select(Department).where(Department.code == "D021"))
         road_dept = dept_res.scalar_one()
 
