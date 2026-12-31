@@ -68,9 +68,9 @@ async def test_notification_recipient_and_actor_authorization(isolated_test_envi
         session.add(Department(id=dept_a, code="DEP_A", name="Dept A", is_active=True))
         session.add(Department(id=dept_b, code="DEP_B", name="Dept B", is_active=True))
         session.add(Profile(id=owner_cit, email="owner@stab.test", role="citizen", email_verified_at=now))
-        session.add(CitizenProfile(id=owner_cit, profile_id=owner_cit, phone_e164="+919000000001"))
+        session.add(CitizenProfile(id=owner_cit, profile_id=owner_cit, phone_e164="+919000000001", phone_verified_at=now))
         session.add(Profile(id=other_cit, email="other@stab.test", role="citizen", email_verified_at=now))
-        session.add(CitizenProfile(id=other_cit, profile_id=other_cit, phone_e164="+919000000002"))
+        session.add(CitizenProfile(id=other_cit, profile_id=other_cit, phone_e164="+919000000002", phone_verified_at=now))
         session.add(Profile(id=off_a_duty, email="offa@stab.test", role="officer", email_verified_at=now))
         session.add(
             OfficerProfile(
@@ -287,7 +287,7 @@ async def test_escalation_idempotency_max_level_and_concurrency(isolated_test_en
     async with factory() as session:
         session.add(Department(id=dept_id, code="DEP_ESC", name="Esc Dept", is_active=True))
         session.add(Profile(id=cit_id, email="cit_esc@stab.test", role="citizen", email_verified_at=now))
-        session.add(CitizenProfile(id=cit_id, profile_id=cit_id, phone_e164="+919000000003"))
+        session.add(CitizenProfile(id=cit_id, profile_id=cit_id, phone_e164="+919000000003", phone_verified_at=now))
         session.add(Profile(id=off_id, email="off_esc@stab.test", role="officer", email_verified_at=now))
         session.add(
             OfficerProfile(
@@ -512,7 +512,7 @@ async def test_escalation_authorizes_against_locked_grievance_toctou(isolated_te
         session.add(Department(id=dept_a, code="DEP_TA", name="Dept TA", is_active=True))
         session.add(Department(id=dept_b, code="DEP_TB", name="Dept TB", is_active=True))
         session.add(Profile(id=cit_id, email="cit_toctou@stab.test", role="citizen", email_verified_at=now))
-        session.add(CitizenProfile(id=cit_id, profile_id=cit_id, phone_e164="+919000000004"))
+        session.add(CitizenProfile(id=cit_id, profile_id=cit_id, phone_e164="+919000000004", phone_verified_at=now))
         session.add(Profile(id=off_a, email="off_toctou@stab.test", role="officer", email_verified_at=now))
         session.add(
             OfficerProfile(
@@ -600,7 +600,7 @@ async def test_sensitive_escalation_permissions_and_no_existence_probing(
         session.add(Department(id=dept_a, code="DEP_SA", name="Dept SA", is_active=True))
         session.add(Department(id=dept_b, code="DEP_SB", name="Dept SB", is_active=True))
         session.add(Profile(id=cit_id, email="cit_s@stab.test", role="citizen", email_verified_at=now))
-        session.add(CitizenProfile(id=cit_id, profile_id=cit_id, phone_e164="+919000000005"))
+        session.add(CitizenProfile(id=cit_id, profile_id=cit_id, phone_e164="+919000000005", phone_verified_at=now))
 
         for oid, email, dept, level, can_sens in (
             (off_duty_no_perm, "duty_no@stab.test", dept_a, "duty", False),
